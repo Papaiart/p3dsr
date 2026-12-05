@@ -9,15 +9,17 @@ project(P3DSR
 #   cmake -S . -B build
 #   cmake --build build --config Release
 #   ctest --test-dir build -C Release --output-on-failure
-#   build/Release/p3dsr_demo.exe          (Windows: the R3D-rendered test scene)
+#   build/Release/p3dsr_demo.exe          (Windows: the R3DSR-rendered test scene)
 #
-# The demo is drawn with R3D, which CMake downloads the first time it configures (the commit below, checked
-# against its hash). To build it from a copy you already have instead: -DFETCHCONTENT_SOURCE_DIR_R3D=path/to/r3d
+# The demo is drawn with R3DSR, which CMake downloads the first time it configures (the commit below, checked
+# against its hash). To build it from a copy you already have instead:
+#   -DFETCHCONTENT_SOURCE_DIR_R3DSR=path/to/r3dsr
 
 option(P3DSR_BUILD_TESTS "Build the test program and register it with CTest" ${PROJECT_IS_TOP_LEVEL})
-option(P3DSR_BUILD_DEMO "Build p3dsr_demo, a Win32 scene drawn with the R3D software renderer" ${PROJECT_IS_TOP_LEVEL})
-set(P3DSR_R3D_COMMIT e89e4a4e6a9137475d5e539f1774ced8ffddeeee)
-set(P3DSR_R3D_SHA256 65afce1ef5474c6f7d53a5977edac309013cf0eb2258b6b122d81c0dcdf105a4)
+option(P3DSR_BUILD_DEMO "Build p3dsr_demo, a Win32 scene drawn with the R3DSR software renderer"
+       ${PROJECT_IS_TOP_LEVEL})
+set(P3DSR_R3DSR_COMMIT 3309b9c21065482106677900d258cdee30cbc855)
+set(P3DSR_R3DSR_SHA256 21e5c961355cd259b57b9e56ff7e831bc30084136cc8f222f249f5b339e32e90)
 
 function(p3dsr_warnings target)
     if(MSVC)
@@ -51,13 +53,13 @@ if(P3DSR_BUILD_DEMO AND WIN32)
     if(POLICY CMP0135)
         cmake_policy(SET CMP0135 NEW) # extracted files get the time they were extracted
     endif()
-    FetchContent_Declare(r3d
-        URL https://github.com/Papaiart/r3d/archive/${P3DSR_R3D_COMMIT}.zip
-        URL_HASH SHA256=${P3DSR_R3D_SHA256}
+    FetchContent_Declare(r3dsr
+        URL https://github.com/Papaiart/r3dsr/archive/${P3DSR_R3DSR_COMMIT}.zip
+        URL_HASH SHA256=${P3DSR_R3DSR_SHA256}
     )
-    FetchContent_MakeAvailable(r3d) # as a subproject R3D builds only its libraries
+    FetchContent_MakeAvailable(r3dsr) # as a subproject R3DSR builds only its libraries
     add_executable(p3dsr_demo WIN32 demo/main.c)
-    target_link_libraries(p3dsr_demo PRIVATE p3dsr r3d::r3d user32 gdi32 dwmapi)
-    target_include_directories(p3dsr_demo PRIVATE ${r3d_SOURCE_DIR}/support) # r3d_bmp.h for --capture
+    target_link_libraries(p3dsr_demo PRIVATE p3dsr r3dsr::r3dsr user32 gdi32 dwmapi)
+    target_include_directories(p3dsr_demo PRIVATE ${r3dsr_SOURCE_DIR}/support) # r3dsr_bmp.h for --capture
     p3dsr_warnings(p3dsr_demo)
 endif()

@@ -1,8 +1,8 @@
 /*
- * P3DSR demo - the physics engine in a Win32 window, drawn by the R3D software renderer.
+ * P3DSR demo - the physics engine in a Win32 window, drawn by the R3DSR software renderer.
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  *
- *   - a terrain triangle mesh (the same vertices go to R3D for drawing and to P3DSR as a collision mesh)
+ *   - a terrain triangle mesh (the same vertices go to R3DSR for drawing and to P3DSR as a collision mesh)
  *   - spheres, boxes and capsules; a box pyramid, a tower, a ramp, steps and walls
  *   - a kinematic paddle sweeping through the middle
  *   - joints: a wrecking ball on a chain, a bridge of planks on hinges, a windmill turned by a hinge motor
@@ -22,9 +22,9 @@
 #include <dwmapi.h>
 
 #include "p3dsr.h"
-#include "r3d.h"
-#include "r3d_ui.h"
-#include "r3d_bmp.h"
+#include "r3dsr.h"
+#include "r3dsr_ui.h"
+#include "r3dsr_bmp.h"
 
 #include <math.h>
 #include <stdio.h>

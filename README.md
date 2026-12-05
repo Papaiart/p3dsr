@@ -6,7 +6,7 @@
 ramp with four balls and a tower of planks](docs/images/hero.png)
 
 *A rain of 40 bodies over a terrain mesh while a heavy ball goes through the pyramid, drawn by the
-[R3D](https://github.com/Papaiart/r3d) software renderer at 480 x 270 (shown at 2x). With all 120 bodies, 25
+[R3DSR](https://github.com/Papaiart/r3dsr) software renderer at 480 x 270 (shown at 2x). With all 120 bodies, 25
 joints and a car in the scene a physics step takes 0.77 ms on average on one core of a desktop CPU. Rendered by
 `p3dsr_demo --readme` ([demo/main.c](demo/main.c)).*
 
@@ -49,9 +49,9 @@ ctest --test-dir build -C Release --output-on-failure
 build/Release/p3dsr_demo.exe          # Windows only, see below
 ```
 
-The demo is a Win32 program drawn with [R3D](https://github.com/Papaiart/r3d): CMake downloads it the first time
+The demo is a Win32 program drawn with [R3DSR](https://github.com/Papaiart/r3dsr): CMake downloads it the first time
 it configures (a fixed commit, checked against its hash), so the first configure needs the internet. To build it
-from a copy of R3D you already have, pass `-DFETCHCONTENT_SOURCE_DIR_R3D=path/to/r3d`; to leave the demo out,
+from a copy of R3DSR you already have, pass `-DFETCHCONTENT_SOURCE_DIR_R3DSR=path/to/r3dsr`; to leave the demo out,
 `-DP3DSR_BUILD_DEMO=OFF`.
 
 As a git submodule of your project (the demo and the tests are left out, and nothing is downloaded):
@@ -70,7 +70,7 @@ target_link_libraries(my_game PRIVATE p3dsr::p3dsr)
 | `p3dsr_joint.c` | The joints: their velocity constraints and the position pass |
 | `p3dsr_vehicle.c` | The vehicles: the wheels' rays, suspension, tyres, drive and brakes |
 | `p3dsr_mesh.c` | Triangle meshes and their bounding volume hierarchy (`p3dsr_internal.h` is private to the engine) |
-| `demo/main.c` | The Windows demo in the pictures, drawn with R3D |
+| `demo/main.c` | The Windows demo in the pictures, drawn with R3DSR |
 | `tests/test_p3dsr.c` | The tests, run by `ctest` |
 
 ## Simulating
@@ -251,7 +251,7 @@ cornering too fast slides.
 ## Meshes
 
 ```c
-/* straight out of an R3D mesh: positions every sizeof(r3_vertex) bytes, 16-bit indices */
+/* straight out of an R3DSR mesh: positions every sizeof(r3_vertex) bytes, 16-bit indices */
 p3_mesh *mesh = p3_mesh_create(&vertices[0].position.x, sizeof(r3_vertex), vertex_count,
                                indices, 2, triangle_count);
 p3_body_def bd = p3_body_def_default();
@@ -324,7 +324,7 @@ meshes through their hierarchy. `p3_body_raycast` tests a single body. The demo 
 
 ## Demo
 
-`p3dsr_demo` is a Win32 program drawn with R3D: a 64 x 64 terrain mesh with hills, walls, a ramp, steps, a pyramid,
+`p3dsr_demo` is a Win32 program drawn with R3DSR: a 64 x 64 terrain mesh with hills, walls, a ramp, steps, a pyramid,
 a tower of planks, capsules and a kinematic paddle sweeping through the middle, and joints: a wrecking ball on a
 chain beside the pyramid (drag it back and let go), a bridge of planks on hinges and a windmill whose two welded
 blades a hinge motor turns. A car with a cabin welded on stands in front of the ramp: it has four-wheel drive,
