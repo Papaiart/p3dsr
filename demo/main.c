@@ -1,8 +1,8 @@
 /*
- * F3D demo - the physics engine in a Win32 window, drawn by the R3D software renderer.
+ * P3DSR demo - the physics engine in a Win32 window, drawn by the R3D software renderer.
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
  *
- *   - a terrain triangle mesh (the same vertices go to R3D for drawing and to F3D as a collision mesh)
+ *   - a terrain triangle mesh (the same vertices go to R3D for drawing and to P3DSR as a collision mesh)
  *   - spheres, boxes and capsules; a box pyramid, a tower, a ramp, steps and walls
  *   - a kinematic paddle sweeping through the middle
  *   - joints: a wrecking ball on a chain, a bridge of planks on hinges, a windmill turned by a hinge motor
@@ -21,7 +21,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 
-#include "f3d.h"
+#include "p3dsr.h"
 #include "r3d.h"
 #include "r3d_ui.h"
 #include "r3d_bmp.h"
@@ -88,7 +88,7 @@ static void make_textures(void)
 /* ------------------------------------------------------------------------------------------------------------ */
 
 typedef struct {
-    f3_shape shape;
+    p3_shape shape;
     r3_vertex *vertices;
     uint16_t *indices;
     int32_t *adjacency;
@@ -99,7 +99,7 @@ typedef struct {
 static shape_mesh shape_meshes[MAX_SHAPE_MESHES];
 static int shape_mesh_count;
 
-static int same_shape(const f3_shape *a, const f3_shape *b)
+static int same_shape(const p3_shape *a, const p3_shape *b)
 {
     return a->type == b->type && a->radius == b->radius && a->half_height == b->half_height &&
            a->half_extents.x == b->half_extents.x && a->half_extents.y == b->half_extents.y &&
@@ -110,13 +110,13 @@ static int same_shape(const f3_shape *a, const f3_shape *b)
 static int add_triangle(shape_mesh *s, int *count, int a, int b, int c)
 {
     r3_vec3 pa = s->vertices[a].position, pb = s->vertices[b].position, pc = s->vertices[c].position;
-    f3_vec3 e1 = f3_v3(pb.x - pa.x, pb.y - pa.y, pb.z - pa.z), e2 = f3_v3(pc.x - pa.x, pc.y - pa.y, pc.z - pa.z);
-    f3_vec3 n = f3_cross(e1, e2);
-    if (f3_len2(n) < 1e-12f) return 0;
-    f3_vec3 centre = f3_v3((pa.x + pb.x + pc.x) / 3, (pa.y + pb.y + pc.y) / 3, (pa.z + pb.z + pc.z) / 3);
+    p3_vec3 e1 = p3_v3(pb.x - pa.x, pb.y - pa.y, pb.z - pa.z), e2 = p3_v3(pc.x - pa.x, pc.y - pa.y, pc.z - pa.z);
+    p3_vec3 n = p3_cross(e1, e2);
+    if (p3_len2(n) < 1e-12f) return 0;
+    p3_vec3 centre = p3_v3((pa.x + pb.x + pc.x) / 3, (pa.y + pb.y + pc.y) / 3, (pa.z + pb.z + pc.z) / 3);
     uint16_t *o = &s->indices[*count * 3];
     o[0] = (uint16_t)a;
-    if (f3_dot(n, centre) >= 0.0f) { o[1] = (uint16_t)b; o[2] = (uint16_t)c; }
+    if (p3_dot(n, centre) >= 0.0f) { o[1] = (uint16_t)b; o[2] = (uint16_t)c; }
     else { o[1] = (uint16_t)c; o[2] = (uint16_t)b; }
     (*count)++;
     return 1;
@@ -127,7 +127,7 @@ static int add_triangle(shape_mesh *s, int *count, int a, int b, int c)
 static void build_round(shape_mesh *s)
 {
     const int slices = 16, stacks = 10;
-    int capsule = s->shape.type == F3_SHAPE_CAPSULE;
+    int capsule = s->shape.type == P3_SHAPE_CAPSULE;
     float r = s->shape.radius, hh = capsule ? s->shape.half_height : 0.0f;
     int rings = stacks + 1 + capsule;
     s->vertices = (r3_vertex *)calloc((size_t)(rings * (slices + 1)), sizeof *s->vertices);
@@ -162,21 +162,21 @@ static void build_box(shape_mesh *s)
     static const float normals[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
     static const float tangents[6][3] = { { 0, 0, -1 }, { 0, 0, 1 }, { 1, 0, 0 }, { 1, 0, 0 }, { 1, 0, 0 }, { -1, 0, 0 } };
     static const float corners[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } };
-    f3_vec3 h = s->shape.half_extents;
+    p3_vec3 h = s->shape.half_extents;
     s->vertices = (r3_vertex *)calloc(24, sizeof *s->vertices);
     s->indices = (uint16_t *)malloc(sizeof(uint16_t) * 36);
     int count = 0;
     for (int f = 0; f < 6; f++) {
-        f3_vec3 n = f3_v3(normals[f][0], normals[f][1], normals[f][2]), t = f3_v3(tangents[f][0], tangents[f][1], tangents[f][2]);
-        f3_vec3 b = f3_cross(n, t);
+        p3_vec3 n = p3_v3(normals[f][0], normals[f][1], normals[f][2]), t = p3_v3(tangents[f][0], tangents[f][1], tangents[f][2]);
+        p3_vec3 b = p3_cross(n, t);
         for (int k = 0; k < 4; k++) {
             r3_vertex *v = &s->vertices[f * 4 + k];
             float cu = corners[k][0], cv = corners[k][1];
-            f3_vec3 p = f3_mul(f3_add(n, f3_add(f3_scale(t, cu), f3_scale(b, cv))), h);
+            p3_vec3 p = p3_mul(p3_add(n, p3_add(p3_scale(t, cu), p3_scale(b, cv))), h);
             v->position = r3_vec3_make(p.x, p.y, p.z);
             v->normal = r3_vec3_make(n.x, n.y, n.z);
             /* one checker square per 0.25 m */
-            float su = fabsf(f3_dot(t, h)), sv = fabsf(f3_dot(b, h));
+            float su = fabsf(p3_dot(t, h)), sv = fabsf(p3_dot(b, h));
             v->u = (cu + 1.0f) * su * 2.0f;
             v->v = (1.0f - cv) * sv * 2.0f;
         }
@@ -187,7 +187,7 @@ static void build_box(shape_mesh *s)
     s->mesh.triangle_count = count;
 }
 
-static const r3_mesh *mesh_for(const f3_shape *shape)
+static const r3_mesh *mesh_for(const p3_shape *shape)
 {
     for (int i = 0; i < shape_mesh_count; i++)
         if (same_shape(&shape_meshes[i].shape, shape)) return &shape_meshes[i].mesh;
@@ -195,7 +195,7 @@ static const r3_mesh *mesh_for(const f3_shape *shape)
     shape_mesh *s = &shape_meshes[shape_mesh_count++];
     memset(s, 0, sizeof *s);
     s->shape = *shape;
-    if (shape->type == F3_SHAPE_BOX) build_box(s);
+    if (shape->type == P3_SHAPE_BOX) build_box(s);
     else build_round(s);
     s->mesh.vertices = s->vertices;
     s->mesh.indices = s->indices;
@@ -257,11 +257,11 @@ static void build_tyre(float radius, float width)
 static r3_vertex terrain_vertices[(TERRAIN_CELLS + 1) * (TERRAIN_CELLS + 1)];
 static uint16_t terrain_indices[TERRAIN_CELLS * TERRAIN_CELLS * 6];
 static r3_mesh terrain_render;
-static f3_mesh *terrain_collision;
+static p3_mesh *terrain_collision;
 
 static float smoothstep(float a, float b, float x)
 {
-    float t = f3_clampf((x - a) / (b - a), 0.0f, 1.0f);
+    float t = p3_clampf((x - a) / (b - a), 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
 }
 
@@ -270,7 +270,7 @@ static float terrain_height(float x, float z)
 {
     float r = sqrtf(x * x + z * z);
     float hills = 1.4f * sinf(x * 0.23f + 0.5f) * cosf(z * 0.19f) + 0.7f * sinf(x * 0.47f + z * 0.33f) + 0.35f * cosf(x * 0.9f - z * 0.8f);
-    return smoothstep(10.0f, 20.0f, r) * (hills + 1.2f) + smoothstep(22.0f, 30.0f, f3_maxf(fabsf(x), fabsf(z))) * 2.5f;
+    return smoothstep(10.0f, 20.0f, r) * (hills + 1.2f) + smoothstep(22.0f, 30.0f, p3_maxf(fabsf(x), fabsf(z))) * 2.5f;
 }
 
 static void make_terrain(void)
@@ -282,7 +282,7 @@ static void make_terrain(void)
             r3_vertex *v = &terrain_vertices[z * n + x];
             v->position = r3_vec3_make(px, terrain_height(px, pz), pz);
             const float e = 0.25f;
-            f3_vec3 normal = f3_normalize(f3_v3(terrain_height(px - e, pz) - terrain_height(px + e, pz), 2.0f * e,
+            p3_vec3 normal = p3_normalize(p3_v3(terrain_height(px - e, pz) - terrain_height(px + e, pz), 2.0f * e,
                                                 terrain_height(px, pz - e) - terrain_height(px, pz + e)));
             v->normal = r3_vec3_make(normal.x, normal.y, normal.z);
             v->u = px * 0.25f;
@@ -301,7 +301,7 @@ static void make_terrain(void)
     terrain_render.triangle_count = TERRAIN_CELLS * TERRAIN_CELLS * 2;
     terrain_render.texture = &ground_texture;
     /* positions straight out of the r3_vertex array: stride sizeof(r3_vertex), 16-bit indices */
-    terrain_collision = f3_mesh_create(&terrain_vertices[0].position.x, (int)sizeof(r3_vertex), n * n, terrain_indices, 2,
+    terrain_collision = p3_mesh_create(&terrain_vertices[0].position.x, (int)sizeof(r3_vertex), n * n, terrain_indices, 2,
                                        terrain_render.triangle_count);
 }
 
@@ -309,13 +309,13 @@ static void make_terrain(void)
 /* the world                                                                                                    */
 /* ------------------------------------------------------------------------------------------------------------ */
 
-static f3_world *world;
+static p3_world *world;
 static int body_color[MAX_BODIES];
-static f3_body *paddle, *held, *wrecker;
-static f3_vehicle *car;
+static p3_body *paddle, *held, *wrecker;
+static p3_vehicle *car;
 static float car_steering; /* where the steering wheel is, -1 (right) .. 1 (left) */
 static int key_held[256];
-static f3_vec3 held_anchor; /* in the held body's frame */
+static p3_vec3 held_anchor; /* in the held body's frame */
 static float held_distance;
 static int spawn_counter;
 
@@ -324,15 +324,15 @@ static struct {
     float time_scale;
 } settings = { 1, 0, 1, 0, 1, 1, 1, 0, 0, 1.0f };
 
-static f3_body *spawn(f3_body_type type, f3_shape shape, f3_vec3 p, f3_quat q, int color)
+static p3_body *spawn(p3_body_type type, p3_shape shape, p3_vec3 p, p3_quat q, int color)
 {
-    f3_body_def bd = f3_body_def_default();
+    p3_body_def bd = p3_body_def_default();
     bd.type = type;
     bd.shape = shape;
     bd.position = p;
     bd.orientation = q;
     bd.rolling_resistance = 0.05f;
-    f3_body *b = f3_world_create_body(world, &bd);
+    p3_body *b = p3_world_create_body(world, &bd);
     if (b) {
         body_color[b->index] = color;
         mesh_for(&shape);
@@ -340,139 +340,139 @@ static f3_body *spawn(f3_body_type type, f3_shape shape, f3_vec3 p, f3_quat q, i
     return b;
 }
 
-static f3_shape random_shape(int kind)
+static p3_shape random_shape(int kind)
 {
     static const float radii[3] = { 0.25f, 0.35f, 0.5f };
     static const float boxes[4][3] = { { 0.4f, 0.4f, 0.4f }, { 0.5f, 0.25f, 0.35f }, { 0.3f, 0.3f, 0.6f }, { 0.6f, 0.15f, 0.6f } };
     static const float capsules[3][2] = { { 0.2f, 0.4f }, { 0.3f, 0.3f }, { 0.15f, 0.6f } };
     int pick = noise() % 4;
-    if (kind == 0) return f3_sphere(radii[pick % 3]);
-    if (kind == 1) return f3_box(f3_v3(boxes[pick][0], boxes[pick][1], boxes[pick][2]));
-    return f3_capsule(capsules[pick % 3][0], capsules[pick % 3][1]);
+    if (kind == 0) return p3_sphere(radii[pick % 3]);
+    if (kind == 1) return p3_box(p3_v3(boxes[pick][0], boxes[pick][1], boxes[pick][2]));
+    return p3_capsule(capsules[pick % 3][0], capsules[pick % 3][1]);
 }
 
-static f3_quat random_orientation(void)
+static p3_quat random_orientation(void)
 {
-    return f3_q_axis_angle(f3_v3(frand(-1, 1), frand(-1, 1), frand(-1, 1)), frand(0.0f, 2.0f * PI));
+    return p3_q_axis_angle(p3_v3(frand(-1, 1), frand(-1, 1), frand(-1, 1)), frand(0.0f, 2.0f * PI));
 }
 
-static void drop(int kind, f3_vec3 at)
+static void drop(int kind, p3_vec3 at)
 {
-    spawn(F3_DYNAMIC, random_shape(kind), at, random_orientation(), spawn_counter++ % 5);
+    spawn(P3_DYNAMIC, random_shape(kind), at, random_orientation(), spawn_counter++ % 5);
 }
 
 static void rain(void)
 {
-    for (int i = 0; i < 40; i++) drop(i % 3, f3_v3(frand(-7, 7), 8.0f + frand(0, 10), frand(-7, 7)));
+    for (int i = 0; i < 40; i++) drop(i % 3, p3_v3(frand(-7, 7), 8.0f + frand(0, 10), frand(-7, 7)));
 }
 
-static void pyramid(f3_vec3 base, int rows)
+static void pyramid(p3_vec3 base, int rows)
 {
     const float h = 0.4f, gap = 0.02f;
     for (int row = 0; row < rows; row++)
         for (int i = 0; i < rows - row; i++) {
             float x = base.x + ((float)i - (float)(rows - row - 1) * 0.5f) * (2.0f * h + gap);
-            spawn(F3_DYNAMIC, f3_box(f3_v3(h, h, h)), f3_v3(x, base.y + h + (float)row * (2.0f * h + gap), base.z), f3_q_identity(),
+            spawn(P3_DYNAMIC, p3_box(p3_v3(h, h, h)), p3_v3(x, base.y + h + (float)row * (2.0f * h + gap), base.z), p3_q_identity(),
                   (row + i) % 2 ? 1 : 0);
         }
 }
 
 /* a heavy ball on a chain of capsules, hung from the world beside the pyramid: drag it back and let go */
-static f3_body *wrecking_ball(f3_vec3 top, int links)
+static p3_body *wrecking_ball(p3_vec3 top, int links)
 {
     const float r = 0.08f, half = 0.17f, step = 2.0f * (half + r);
-    f3_body *previous = NULL; /* the world */
+    p3_body *previous = NULL; /* the world */
     for (int i = 0; i <= links; i++) {
-        f3_vec3 anchor = f3_v3(top.x, top.y - step * (float)i, top.z);
-        f3_body *b;
+        p3_vec3 anchor = p3_v3(top.x, top.y - step * (float)i, top.z);
+        p3_body *b;
         if (i < links) {
-            b = spawn(F3_DYNAMIC, f3_capsule(r, half), f3_v3(anchor.x, anchor.y - 0.5f * step, anchor.z), f3_q_identity(), GREY);
+            b = spawn(P3_DYNAMIC, p3_capsule(r, half), p3_v3(anchor.x, anchor.y - 0.5f * step, anchor.z), p3_q_identity(), GREY);
         } else {
-            f3_body_def bd = f3_body_def_default();
-            bd.shape = f3_sphere(0.55f);
-            bd.position = f3_v3(anchor.x, anchor.y - 0.55f, anchor.z);
+            p3_body_def bd = p3_body_def_default();
+            bd.shape = p3_sphere(0.55f);
+            bd.position = p3_v3(anchor.x, anchor.y - 0.55f, anchor.z);
             bd.density = 4000.0f;
-            b = f3_world_create_body(world, &bd);
+            b = p3_world_create_body(world, &bd);
             if (b) { body_color[b->index] = 5; mesh_for(&bd.shape); }
         }
         if (!b) return NULL;
-        f3_joint_def jd = f3_joint_def_default();
-        jd.type = F3_JOINT_BALL;
+        p3_joint_def jd = p3_joint_def_default();
+        jd.type = P3_JOINT_BALL;
         jd.a = previous;
         jd.b = b;
         jd.anchor = anchor;
         jd.enable_motor = 1;            /* links that rub: the swing dies down */
         jd.max_motor_force = 2.0f;
-        f3_world_create_joint(world, &jd);
+        p3_world_create_joint(world, &jd);
         previous = b;
     }
     return previous;
 }
 
 /* planks on hinges, sagging between two posts */
-static void bridge(f3_vec3 left, f3_vec3 right, int planks, float slack)
+static void bridge(p3_vec3 left, p3_vec3 right, int planks, float slack)
 {
-    f3_body *post_a = spawn(F3_STATIC, f3_box(f3_v3(0.2f, 0.5f * left.y, 0.8f)), f3_v3(left.x - 0.2f, 0.5f * left.y, left.z),
-                            f3_q_identity(), GREY);
-    f3_body *post_b = spawn(F3_STATIC, f3_box(f3_v3(0.2f, 0.5f * right.y, 0.8f)), f3_v3(right.x + 0.2f, 0.5f * right.y, right.z),
-                            f3_q_identity(), GREY);
+    p3_body *post_a = spawn(P3_STATIC, p3_box(p3_v3(0.2f, 0.5f * left.y, 0.8f)), p3_v3(left.x - 0.2f, 0.5f * left.y, left.z),
+                            p3_q_identity(), GREY);
+    p3_body *post_b = spawn(P3_STATIC, p3_box(p3_v3(0.2f, 0.5f * right.y, 0.8f)), p3_v3(right.x + 0.2f, 0.5f * right.y, right.z),
+                            p3_q_identity(), GREY);
     /* the hinges lie on a circular arc whose length is the span times slack: sin(t) / t = 1 / slack */
     float half_span = 0.5f * (right.x - left.x), t = 0.5f;
     for (int i = 0; i < 20; i++) t -= (sinf(t) - t / slack) / (cosf(t) - 1.0f / slack);
     float radius = half_span / sinf(t);
-    f3_vec3 centre = f3_v3(0.5f * (left.x + right.x), left.y + radius * cosf(t), left.z);
-    f3_body *previous = post_a;
-    f3_vec3 p0 = left;
+    p3_vec3 centre = p3_v3(0.5f * (left.x + right.x), left.y + radius * cosf(t), left.z);
+    p3_body *previous = post_a;
+    p3_vec3 p0 = left;
     for (int i = 1; i <= planks; i++) {
         float angle = -t + 2.0f * t * (float)i / (float)planks;
-        f3_vec3 p1 = i == planks ? right : f3_v3(centre.x + radius * sinf(angle), centre.y - radius * cosf(angle), centre.z);
-        f3_vec3 d = f3_sub(p1, p0);
-        f3_body *plank = spawn(F3_DYNAMIC, f3_box(f3_v3(0.5f * f3_len(d) - 0.01f, 0.05f, 0.6f)), f3_scale(f3_add(p0, p1), 0.5f),
-                               f3_q_axis_angle(f3_v3(0, 0, 1), atan2f(d.y, d.x)), i % 2 ? 1 : 2);
+        p3_vec3 p1 = i == planks ? right : p3_v3(centre.x + radius * sinf(angle), centre.y - radius * cosf(angle), centre.z);
+        p3_vec3 d = p3_sub(p1, p0);
+        p3_body *plank = spawn(P3_DYNAMIC, p3_box(p3_v3(0.5f * p3_len(d) - 0.01f, 0.05f, 0.6f)), p3_scale(p3_add(p0, p1), 0.5f),
+                               p3_q_axis_angle(p3_v3(0, 0, 1), atan2f(d.y, d.x)), i % 2 ? 1 : 2);
         if (!plank) return;
-        f3_joint_def jd = f3_joint_def_default();
-        jd.type = F3_JOINT_HINGE;
+        p3_joint_def jd = p3_joint_def_default();
+        jd.type = P3_JOINT_HINGE;
         jd.a = previous;
         jd.b = plank;
         jd.anchor = p0;
-        jd.axis = f3_v3(0, 0, 1);
-        f3_world_create_joint(world, &jd);
+        jd.axis = p3_v3(0, 0, 1);
+        p3_world_create_joint(world, &jd);
         previous = plank;
         p0 = p1;
     }
-    f3_joint_def jd = f3_joint_def_default();
-    jd.type = F3_JOINT_HINGE;
+    p3_joint_def jd = p3_joint_def_default();
+    jd.type = P3_JOINT_HINGE;
     jd.a = previous;
     jd.b = post_b;
     jd.anchor = right;
-    jd.axis = f3_v3(0, 0, 1);
-    f3_world_create_joint(world, &jd);
+    jd.axis = p3_v3(0, 0, 1);
+    p3_world_create_joint(world, &jd);
 }
 
 /* two blades welded into a cross, turned by a hinge motor on a tower */
-static void windmill(f3_vec3 hub)
+static void windmill(p3_vec3 hub)
 {
-    f3_body *tower = spawn(F3_STATIC, f3_box(f3_v3(0.15f, 0.5f * hub.y + 0.3f, 0.15f)),
-                           f3_v3(hub.x, 0.5f * hub.y + 0.3f, hub.z - 0.35f), f3_q_identity(), GREY);
-    f3_body *blade_a = spawn(F3_DYNAMIC, f3_box(f3_v3(1.4f, 0.15f, 0.06f)), hub, f3_q_identity(), 0);
-    f3_body *blade_b = spawn(F3_DYNAMIC, f3_box(f3_v3(0.15f, 1.4f, 0.06f)), hub, f3_q_identity(), 0);
+    p3_body *tower = spawn(P3_STATIC, p3_box(p3_v3(0.15f, 0.5f * hub.y + 0.3f, 0.15f)),
+                           p3_v3(hub.x, 0.5f * hub.y + 0.3f, hub.z - 0.35f), p3_q_identity(), GREY);
+    p3_body *blade_a = spawn(P3_DYNAMIC, p3_box(p3_v3(1.4f, 0.15f, 0.06f)), hub, p3_q_identity(), 0);
+    p3_body *blade_b = spawn(P3_DYNAMIC, p3_box(p3_v3(0.15f, 1.4f, 0.06f)), hub, p3_q_identity(), 0);
     if (!blade_a || !blade_b) return;
-    f3_joint_def jd = f3_joint_def_default();
-    jd.type = F3_JOINT_FIXED;
+    p3_joint_def jd = p3_joint_def_default();
+    jd.type = P3_JOINT_FIXED;
     jd.a = blade_a;
     jd.b = blade_b;
     jd.anchor = hub;
-    f3_world_create_joint(world, &jd);
-    jd = f3_joint_def_default();
-    jd.type = F3_JOINT_HINGE;
+    p3_world_create_joint(world, &jd);
+    jd = p3_joint_def_default();
+    jd.type = P3_JOINT_HINGE;
     jd.a = tower;
     jd.b = blade_a;
     jd.anchor = hub;
-    jd.axis = f3_v3(0, 0, 1);
+    jd.axis = p3_v3(0, 0, 1);
     jd.enable_motor = 1;
     jd.motor_speed = -1.2f;
     jd.max_motor_force = 3000.0f;
-    f3_world_create_joint(world, &jd);
+    p3_world_create_joint(world, &jd);
 }
 
 /* a 1 t car: a chassis on four ray cast wheels, a light cabin welded on top. The wheels stick out of the chassis a
@@ -481,44 +481,44 @@ static void windmill(f3_vec3 hub)
 #define CAR_TRACK 1.9f  /* between the left and right wheels */
 #define CAR_RADIUS 0.38f
 
-static f3_vehicle *spawn_car(f3_vec3 at, float heading)
+static p3_vehicle *spawn_car(p3_vec3 at, float heading)
 {
-    f3_quat q = f3_q_axis_angle(f3_v3(0, 1, 0), heading);
-    f3_body_def bd = f3_body_def_default();
-    bd.shape = f3_box(f3_v3(0.75f, 0.3f, 1.9f));
+    p3_quat q = p3_q_axis_angle(p3_v3(0, 1, 0), heading);
+    p3_body_def bd = p3_body_def_default();
+    bd.shape = p3_box(p3_v3(0.75f, 0.3f, 1.9f));
     bd.position = at;
     bd.orientation = q;
     bd.density = 1000.0f / (1.5f * 0.6f * 3.8f);
-    f3_body *chassis = f3_world_create_body(world, &bd);
+    p3_body *chassis = p3_world_create_body(world, &bd);
     if (!chassis) return NULL;
     body_color[chassis->index] = 0;
     mesh_for(&bd.shape);
-    bd.shape = f3_box(f3_v3(0.62f, 0.25f, 0.9f));
-    bd.position = f3_add(at, f3_rotate(q, f3_v3(0.0f, 0.55f, -0.3f)));
+    bd.shape = p3_box(p3_v3(0.62f, 0.25f, 0.9f));
+    bd.position = p3_add(at, p3_rotate(q, p3_v3(0.0f, 0.55f, -0.3f)));
     bd.density = 40.0f;
-    f3_body *cabin = f3_world_create_body(world, &bd);
+    p3_body *cabin = p3_world_create_body(world, &bd);
     if (cabin) {
         body_color[cabin->index] = 5;
         mesh_for(&bd.shape);
-        f3_joint_def jd = f3_joint_def_default();
-        jd.type = F3_JOINT_FIXED;
+        p3_joint_def jd = p3_joint_def_default();
+        jd.type = P3_JOINT_FIXED;
         jd.a = chassis;
         jd.b = cabin;
         jd.anchor = bd.position;
-        f3_world_create_joint(world, &jd);
+        p3_world_create_joint(world, &jd);
     }
-    f3_vehicle_def vd = f3_vehicle_def_default();
+    p3_vehicle_def vd = p3_vehicle_def_default();
     vd.chassis = chassis;
     vd.wheel_count = 4; /* 0 front left, 1 front right, 2 rear left, 3 rear right */
     for (int i = 0; i < 4; i++) {
-        f3_wheel_def *w = &vd.wheels[i];
-        w->position = f3_v3((i & 1 ? -0.5f : 0.5f) * CAR_TRACK, -0.2f, (i < 2 ? 0.5f : -0.5f) * CAR_BASE);
+        p3_wheel_def *w = &vd.wheels[i];
+        w->position = p3_v3((i & 1 ? -0.5f : 0.5f) * CAR_TRACK, -0.2f, (i < 2 ? 0.5f : -0.5f) * CAR_BASE);
         w->radius = CAR_RADIUS;
         w->rest_length = 0.32f;
         w->stiffness = 32000.0f;
         w->damping = 3000.0f;
     }
-    return f3_world_create_vehicle(world, &vd);
+    return p3_world_create_vehicle(world, &vd);
 }
 
 /* throttle 1 forward (the tour goes over 1 for a run at the ramp), -1 brake and then reverse; turn 1 left, -1 right, the steering following it at a steady
@@ -527,9 +527,9 @@ static f3_vehicle *spawn_car(f3_vec3 at, float heading)
 static void drive_car(float throttle, float turn, int handbrake, float dt)
 {
     if (!car) return;
-    float speed = f3_vehicle_speed(car);
+    float speed = p3_vehicle_speed(car);
     float step = 3.0f * dt;
-    car_steering += f3_clampf(turn - car_steering, -step, step);
+    car_steering += p3_clampf(turn - car_steering, -step, step);
     float lock = 0.6f / (1.0f + 0.08f * fabsf(speed)), angle = car_steering * lock;
     float inner = 0.0f, outer = 0.0f;
     if (fabsf(angle) > 1e-4f) {
@@ -547,7 +547,7 @@ static void drive_car(float throttle, float turn, int handbrake, float dt)
     } else if (throttle < 0.0f) {
         if (speed > 0.5f) brake = 3000.0f; else drive = 0.6f * throttle;
     }
-    float torque = 2000.0f * drive * f3_maxf(1.0f - fabsf(speed) / 24.0f, 0.0f);
+    float torque = 2000.0f * drive * p3_maxf(1.0f - fabsf(speed) / 24.0f, 0.0f);
     for (int i = 0; i < 4; i++) {
         car->wheels[i].drive_torque = torque * (i < 2 ? 0.2f : 0.3f);
         car->wheels[i].brake_torque = brake * (i < 2 ? 0.6f : 0.4f);
@@ -567,52 +567,52 @@ static void reset_world(void)
     held = NULL;
     car = NULL;
     car_steering = 0.0f;
-    f3_world_clear(world);
+    p3_world_clear(world);
     noise_state = 7;
     spawn_counter = 0;
 
-    f3_body_def bd = f3_body_def_default();
-    bd.type = F3_STATIC;
-    bd.shape = f3_mesh_shape(terrain_collision);
+    p3_body_def bd = p3_body_def_default();
+    bd.type = P3_STATIC;
+    bd.shape = p3_mesh_shape(terrain_collision);
     bd.friction = 0.7f;
-    f3_body *ground = f3_world_create_body(world, &bd);
+    p3_body *ground = p3_world_create_body(world, &bd);
     if (ground) body_color[ground->index] = -1;
 
     /* walls around the terrain */
     for (int i = 0; i < 4; i++) {
         float s = i & 1 ? 1.0f : -1.0f;
-        f3_vec3 h = i < 2 ? f3_v3(0.5f, 2.0f, WORLD_HALF) : f3_v3(WORLD_HALF, 2.0f, 0.5f);
-        f3_vec3 p = i < 2 ? f3_v3(s * (WORLD_HALF - 0.5f), 4.5f, 0.0f) : f3_v3(0.0f, 4.5f, s * (WORLD_HALF - 0.5f));
-        spawn(F3_STATIC, f3_box(h), p, f3_q_identity(), GREY);
+        p3_vec3 h = i < 2 ? p3_v3(0.5f, 2.0f, WORLD_HALF) : p3_v3(WORLD_HALF, 2.0f, 0.5f);
+        p3_vec3 p = i < 2 ? p3_v3(s * (WORLD_HALF - 0.5f), 4.5f, 0.0f) : p3_v3(0.0f, 4.5f, s * (WORLD_HALF - 0.5f));
+        spawn(P3_STATIC, p3_box(h), p, p3_q_identity(), GREY);
     }
     /* a ramp, wide enough for the car between the spheres rolling down its edges, and some steps */
-    spawn(F3_STATIC, f3_box(f3_v3(3.0f, 0.15f, 2.0f)), f3_v3(-6.0f, 1.0f, 5.0f), f3_q_axis_angle(f3_v3(0, 0, 1), -20.0f * PI / 180.0f), GREY);
+    spawn(P3_STATIC, p3_box(p3_v3(3.0f, 0.15f, 2.0f)), p3_v3(-6.0f, 1.0f, 5.0f), p3_q_axis_angle(p3_v3(0, 0, 1), -20.0f * PI / 180.0f), GREY);
     for (int i = 0; i < 4; i++)
-        spawn(F3_STATIC, f3_box(f3_v3(0.5f, 0.2f + 0.2f * (float)i, 1.5f)), f3_v3(5.0f + (float)i, 0.2f + 0.2f * (float)i, 5.5f),
-              f3_q_identity(), GREY);
+        spawn(P3_STATIC, p3_box(p3_v3(0.5f, 0.2f + 0.2f * (float)i, 1.5f)), p3_v3(5.0f + (float)i, 0.2f + 0.2f * (float)i, 5.5f),
+              p3_q_identity(), GREY);
 
     /* the paddle: kinematic, so it pushes everything and nothing pushes it */
-    paddle = spawn(F3_KINEMATIC, f3_box(f3_v3(3.2f, 0.3f, 0.12f)), f3_v3(0.0f, 0.3f, 0.0f), f3_q_identity(), 4);
-    if (paddle) f3_body_set_velocity(paddle, f3_v3_zero(), f3_v3(0.0f, settings.paddle_on ? 0.5f : 0.0f, 0.0f));
+    paddle = spawn(P3_KINEMATIC, p3_box(p3_v3(3.2f, 0.3f, 0.12f)), p3_v3(0.0f, 0.3f, 0.0f), p3_q_identity(), 4);
+    if (paddle) p3_body_set_velocity(paddle, p3_v3_zero(), p3_v3(0.0f, settings.paddle_on ? 0.5f : 0.0f, 0.0f));
 
-    pyramid(f3_v3(0.0f, 0.0f, -6.5f), 6);
+    pyramid(p3_v3(0.0f, 0.0f, -6.5f), 6);
     /* a tower of planks, crossing */
     for (int i = 0; i < 10; i++)
-        spawn(F3_DYNAMIC, f3_box(f3_v3(0.6f, 0.15f, 0.6f)), f3_v3(7.0f, 0.15f + 0.31f * (float)i, -2.0f),
-              f3_q_axis_angle(f3_v3(0, 1, 0), (float)i * 0.3f), 2 + (i & 1));
+        spawn(P3_DYNAMIC, p3_box(p3_v3(0.6f, 0.15f, 0.6f)), p3_v3(7.0f, 0.15f + 0.31f * (float)i, -2.0f),
+              p3_q_axis_angle(p3_v3(0, 1, 0), (float)i * 0.3f), 2 + (i & 1));
     /* capsules lying in a pile, spheres at the top of the ramp, on its edges */
     for (int i = 0; i < 6; i++)
-        spawn(F3_DYNAMIC, f3_capsule(0.2f, 0.6f), f3_v3(-6.0f + (float)(i % 3) * 0.5f, 0.3f + (float)(i / 3) * 0.45f, -3.0f),
-              f3_q_axis_angle(f3_v3(1, 0, 0), PI * 0.5f), 3);
-    for (int i = 0; i < 4; i++) spawn(F3_DYNAMIC, f3_sphere(0.35f), f3_v3(-8.0f, 3.0f + (float)i, i % 2 ? 6.6f : 3.4f), f3_q_identity(), i);
+        spawn(P3_DYNAMIC, p3_capsule(0.2f, 0.6f), p3_v3(-6.0f + (float)(i % 3) * 0.5f, 0.3f + (float)(i / 3) * 0.45f, -3.0f),
+              p3_q_axis_angle(p3_v3(1, 0, 0), PI * 0.5f), 3);
+    for (int i = 0; i < 4; i++) spawn(P3_DYNAMIC, p3_sphere(0.35f), p3_v3(-8.0f, 3.0f + (float)i, i % 2 ? 6.6f : 3.4f), p3_q_identity(), i);
 
     /* joints: a wrecking ball beside the pyramid, a bridge of planks on hinges, a windmill turned by a motor */
-    wrecker = wrecking_ball(f3_v3(-2.3f, 7.5f, -6.5f), 8);
-    bridge(f3_v3(-3.0f, 1.5f, 8.5f), f3_v3(3.0f, 1.5f, 8.5f), 12, 1.04f);
-    windmill(f3_v3(6.0f, 2.6f, -7.2f));
+    wrecker = wrecking_ball(p3_v3(-2.3f, 7.5f, -6.5f), 8);
+    bridge(p3_v3(-3.0f, 1.5f, 8.5f), p3_v3(3.0f, 1.5f, 8.5f), 12, 1.04f);
+    windmill(p3_v3(6.0f, 2.6f, -7.2f));
 
     /* the car, facing the ramp */
-    car = spawn_car(f3_v3(2.5f, 0.9f, 5.0f), -0.5f * PI);
+    car = spawn_car(p3_v3(2.5f, 0.9f, 5.0f), -0.5f * PI);
 }
 
 /* ------------------------------------------------------------------------------------------------------------ */
@@ -631,7 +631,7 @@ static r3_context ctx;
 static r3_ui ui;
 static float fov = 65.0f * PI / 180.0f;
 
-static struct { f3_vec3 eye; float yaw, pitch; } camera;
+static struct { p3_vec3 eye; float yaw, pitch; } camera;
 
 static void set_resolution(int index)
 {
@@ -647,15 +647,15 @@ static void set_resolution(int index)
     r3_ui_init(&ui, &ctx, scale < 1 ? 1 : scale);
 }
 
-static f3_vec3 camera_forward(void)
+static p3_vec3 camera_forward(void)
 {
     float cp = cosf(camera.pitch);
-    return f3_v3(sinf(camera.yaw) * cp, sinf(camera.pitch), -cosf(camera.yaw) * cp);
+    return p3_v3(sinf(camera.yaw) * cp, sinf(camera.pitch), -cosf(camera.yaw) * cp);
 }
 
-static void camera_look_at(f3_vec3 eye, f3_vec3 target)
+static void camera_look_at(p3_vec3 eye, p3_vec3 target)
 {
-    f3_vec3 d = f3_normalize(f3_sub(target, eye));
+    p3_vec3 d = p3_normalize(p3_sub(target, eye));
     camera.eye = eye;
     camera.yaw = atan2f(d.x, -d.z);
     camera.pitch = asinf(d.y);
@@ -665,34 +665,34 @@ static void camera_look_at(f3_vec3 eye, f3_vec3 target)
 static void follow_car(float dt)
 {
     if (!car || !settings.follow) return;
-    const f3_body *c = car->chassis;
-    f3_vec3 fwd = f3_rotate(c->orientation, car->forward);
-    fwd = f3_normalize(f3_v3(fwd.x, 0.0f, fwd.z));
-    f3_vec3 want = f3_add(c->position, f3_v3(-7.5f * fwd.x, 3.2f, -7.5f * fwd.z));
-    want.y = f3_maxf(want.y, terrain_height(want.x, want.z) + 1.0f);
-    f3_vec3 eye = f3_lerp(camera.eye, want, 1.0f - expf(-4.0f * dt));
-    camera_look_at(eye, f3_add(c->position, f3_v3(2.0f * fwd.x, 0.6f, 2.0f * fwd.z)));
+    const p3_body *c = car->chassis;
+    p3_vec3 fwd = p3_rotate(c->orientation, car->forward);
+    fwd = p3_normalize(p3_v3(fwd.x, 0.0f, fwd.z));
+    p3_vec3 want = p3_add(c->position, p3_v3(-7.5f * fwd.x, 3.2f, -7.5f * fwd.z));
+    want.y = p3_maxf(want.y, terrain_height(want.x, want.z) + 1.0f);
+    p3_vec3 eye = p3_lerp(camera.eye, want, 1.0f - expf(-4.0f * dt));
+    camera_look_at(eye, p3_add(c->position, p3_v3(2.0f * fwd.x, 0.6f, 2.0f * fwd.z)));
 }
 
 /* the ray through a pixel of the colour buffer, unit length */
-static f3_vec3 pixel_ray(int x, int y)
+static p3_vec3 pixel_ray(int x, int y)
 {
-    f3_vec3 f = camera_forward();
-    f3_vec3 right = f3_normalize(f3_cross(f, f3_v3(0, 1, 0)));
-    f3_vec3 up = f3_cross(right, f);
+    p3_vec3 f = camera_forward();
+    p3_vec3 right = p3_normalize(p3_cross(f, p3_v3(0, 1, 0)));
+    p3_vec3 up = p3_cross(right, f);
     float t = tanf(fov * 0.5f), aspect = (float)width / (float)height;
     float nx = (2.0f * ((float)x + 0.5f) / (float)width - 1.0f) * t * aspect;
     float ny = (1.0f - 2.0f * ((float)y + 0.5f) / (float)height) * t;
-    return f3_normalize(f3_add(f, f3_add(f3_scale(right, nx), f3_scale(up, ny))));
+    return p3_normalize(p3_add(f, p3_add(p3_scale(right, nx), p3_scale(up, ny))));
 }
 
 /* ------------------------------------------------------------------------------------------------------------ */
 /* drawing                                                                                                      */
 /* ------------------------------------------------------------------------------------------------------------ */
 
-static r3_mat4 pose_matrix(f3_vec3 p, f3_quat q)
+static r3_mat4 pose_matrix(p3_vec3 p, p3_quat q)
 {
-    f3_mat3 r = f3_q_to_mat3(q);
+    p3_mat3 r = p3_q_to_mat3(q);
     r3_mat4 m = r3_mat4_identity();
     m.m[0] = r.c0.x; m.m[1] = r.c0.y; m.m[2] = r.c0.z;
     m.m[4] = r.c1.x; m.m[5] = r.c1.y; m.m[6] = r.c1.z;
@@ -701,14 +701,14 @@ static r3_mat4 pose_matrix(f3_vec3 p, f3_quat q)
     return m;
 }
 
-static r3_mat4 body_matrix(const f3_body *b) { return pose_matrix(b->position, b->orientation); }
+static r3_mat4 body_matrix(const p3_body *b) { return pose_matrix(b->position, b->orientation); }
 
 static r3_sprite contact_sprites[4096];
 static int triangles_drawn;
 
 static void render(void)
 {
-    f3_vec3 f = camera_forward();
+    p3_vec3 f = camera_forward();
     r3_mat4 view = r3_mat4_look_at(r3_vec3_make(camera.eye.x, camera.eye.y, camera.eye.z),
                                    r3_vec3_make(camera.eye.x + f.x, camera.eye.y + f.y, camera.eye.z + f.z), r3_vec3_make(0, 1, 0));
     r3_set_camera(&ctx, &view, fov, 0.05f);
@@ -727,15 +727,15 @@ static void render(void)
     r3_mat4 identity = r3_mat4_identity();
     r3_draw_mesh(&ctx, &terrain_render, &identity);
 
-    int capacity = f3_world_body_capacity(world);
+    int capacity = p3_world_body_capacity(world);
     for (int i = 0; i < capacity; i++) {
-        f3_body *b = f3_world_body(world, i);
-        if (!b || b->shape.type == F3_SHAPE_MESH) continue;
+        p3_body *b = p3_world_body(world, i);
+        if (!b || b->shape.type == P3_SHAPE_MESH) continue;
         const r3_mesh *source = mesh_for(&b->shape);
         if (!source) continue;
         r3_mesh m = *source;
         int color = body_color[i] < 0 ? GREY : body_color[i];
-        int variant = b == held ? 2 : (settings.sleep_tint && b->type == F3_DYNAMIC && !b->awake) ? 1 : 0;
+        int variant = b == held ? 2 : (settings.sleep_tint && b->type == P3_DYNAMIC && !b->awake) ? 1 : 0;
         m.texture = &checker[color][variant];
         r3_mat4 matrix = body_matrix(b);
         r3_draw_mesh(&ctx, &m, &matrix);
@@ -743,9 +743,9 @@ static void render(void)
     }
     /* the car's wheels, where the vehicle puts them: steered and turning */
     for (int i = 0; car && i < car->wheel_count; i++) {
-        f3_vec3 p;
-        f3_quat q;
-        f3_vehicle_wheel_transform(car, i, &p, &q);
+        p3_vec3 p;
+        p3_quat q;
+        p3_vehicle_wheel_transform(car, i, &p, &q);
         r3_mat4 matrix = pose_matrix(p, q);
         r3_mesh m = tyre.mesh;
         int variant = settings.sleep_tint && !car->chassis->awake ? 1 : 0;
@@ -756,18 +756,18 @@ static void render(void)
 
     if (settings.shadows) {
         for (int i = 0; i < capacity; i++) {
-            f3_body *b = f3_world_body(world, i);
-            if (!b || b->shape.type == F3_SHAPE_MESH) continue;
-            if (b->type == F3_STATIC && b->shape.half_extents.y > 1.5f) continue; /* the walls */
+            p3_body *b = p3_world_body(world, i);
+            if (!b || b->shape.type == P3_SHAPE_MESH) continue;
+            if (b->type == P3_STATIC && b->shape.half_extents.y > 1.5f) continue; /* the walls */
             const r3_mesh *m = mesh_for(&b->shape);
             if (!m) continue;
             r3_mat4 matrix = body_matrix(b);
             r3_draw_shadow_volume(&ctx, m, &matrix, sun, 15.0f);
         }
         for (int i = 0; car && i < car->wheel_count; i++) {
-            f3_vec3 p;
-            f3_quat q;
-            f3_vehicle_wheel_transform(car, i, &p, &q);
+            p3_vec3 p;
+            p3_quat q;
+            p3_vehicle_wheel_transform(car, i, &p, &q);
             r3_mat4 matrix = pose_matrix(p, q);
             r3_draw_shadow_volume(&ctx, &tyre.mesh, &matrix, sun, 15.0f);
         }
@@ -776,11 +776,11 @@ static void render(void)
 
     if (settings.contacts) {
         int count, n = 0;
-        const f3_manifold *ms = f3_world_manifolds(world, &count);
+        const p3_manifold *ms = p3_world_manifolds(world, &count);
         for (int i = 0; i < count && n < 4096; i++)
             for (int k = 0; k < ms[i].count && n < 4096; k++) {
                 r3_sprite *s = &contact_sprites[n++];
-                f3_vec3 p = ms[i].points[k].point;
+                p3_vec3 p = ms[i].points[k].point;
                 s->position = r3_vec3_make(p.x, p.y, p.z);
                 s->size = 0.13f;
                 int touching = ms[i].points[k].depth >= 0.0f;
@@ -789,12 +789,12 @@ static void render(void)
         r3_draw_sprites(&ctx, contact_sprites, n, NULL, R3_BLEND_OPAQUE, 0);
     }
     if (settings.joints) {
-        int capacity_j = f3_world_joint_capacity(world), n = 0;
+        int capacity_j = p3_world_joint_capacity(world), n = 0;
         for (int i = 0; i < capacity_j && n < 4096; i++) {
-            const f3_joint *j = f3_world_joint(world, i);
+            const p3_joint *j = p3_world_joint(world, i);
             if (!j) continue;
             r3_sprite *s = &contact_sprites[n++];
-            f3_vec3 p = f3_body_to_world(j->b, j->local_anchor_b);
+            p3_vec3 p = p3_body_to_world(j->b, j->local_anchor_b);
             s->position = r3_vec3_make(p.x, p.y, p.z);
             s->size = 0.11f;
             s->r = 60; s->g = 120; s->b = 255; s->a = 255;
@@ -802,7 +802,7 @@ static void render(void)
         r3_draw_sprites(&ctx, contact_sprites, n, NULL, R3_BLEND_OPAQUE, 0);
     }
     if (held) {
-        f3_vec3 p = f3_body_to_world(held, held_anchor);
+        p3_vec3 p = p3_body_to_world(held, held_anchor);
         r3_sprite s = { r3_vec3_make(p.x, p.y, p.z), 0.12f, 255, 255, 255, 255 };
         r3_draw_sprites(&ctx, &s, 1, NULL, R3_BLEND_OPAQUE, 0);
     }
@@ -819,7 +819,7 @@ static void render(void)
 typedef struct { float begin, end; const char *title, *subtitle; } tour_caption;
 
 static const tour_caption tour_captions[] = {
-    { 1.6f, 6.4f, "F3D", "A rigid body physics engine in C99" },
+    { 1.6f, 6.4f, "P3DSR", "A rigid body physics engine in C99" },
     { 7.8f, 13.6f, "Vehicles", "Ray cast wheels, suspension, tyre grip" },
     { 16.2f, 21.8f, "Collisions", "Spheres, boxes and capsules on a triangle mesh" },
     { 23.4f, 30.0f, "Joints", "A 2.8 t ball on a chain of ball joints" },
@@ -827,7 +827,7 @@ static const tour_caption tour_captions[] = {
     { 39.0f, 44.6f, "Hinges", "A bridge of twelve planks" },
     { 46.4f, 51.0f, "Motors", "A hinge motor turns two welded blades" },
     { 53.0f, 57.4f, "Sleeping", "Islands at rest cost nothing" },
-    { 58.6f, 62.6f, "F3D", "github.com/Papaiart/f3d" },
+    { 58.6f, 62.6f, "P3DSR", "github.com/Papaiart/p3dsr" },
 };
 #define TOUR_CAPTIONS (int)(sizeof tour_captions / sizeof tour_captions[0])
 
@@ -846,14 +846,14 @@ static const struct { float at, throttle, turn; int handbrake; } tour_inputs[] =
 
 static struct {
     int active, step, shot;
-    f3_vec3 look; /* where the camera looks, eased towards the car in the shots that follow it */
+    p3_vec3 look; /* where the camera looks, eased towards the car in the shots that follow it */
 } tour;
 
 static int tour_at(float seconds) { return tour.step == (int)(seconds / FIXED_DT + 0.5f); }
 
 static float ease(float u)
 {
-    u = f3_clampf(u, 0.0f, 1.0f);
+    u = p3_clampf(u, 0.0f, 1.0f);
     return u * u * (3.0f - 2.0f * u);
 }
 
@@ -870,21 +870,21 @@ static float slow_motion(float t, float a, float b, float scale)
 static float tour_time_scale(float t)
 {
     float s = slow_motion(t, 9.5f, 11.3f, 0.35f);           /* the car in the air */
-    s = f3_minf(s, slow_motion(t, 25.6f, 27.6f, 0.3f));     /* the pyramid coming apart */
-    s = f3_minf(s, slow_motion(t, 31.7f, 33.2f, 0.25f));    /* the ball goes through the tower */
+    s = p3_minf(s, slow_motion(t, 25.6f, 27.6f, 0.3f));     /* the pyramid coming apart */
+    s = p3_minf(s, slow_motion(t, 31.7f, 33.2f, 0.25f));    /* the ball goes through the tower */
     return s;
 }
 
 /* a heavy ball from from that reaches to in seconds, gravity included */
-static void tour_fire(f3_vec3 from, f3_vec3 to, float seconds)
+static void tour_fire(p3_vec3 from, p3_vec3 to, float seconds)
 {
-    f3_body_def bd = f3_body_def_default();
-    bd.shape = f3_sphere(0.35f);
+    p3_body_def bd = p3_body_def_default();
+    bd.shape = p3_sphere(0.35f);
     bd.position = from;
-    bd.linear_velocity = f3_add(f3_scale(f3_sub(to, from), 1.0f / seconds), f3_v3(0.0f, 0.5f * 9.81f * seconds, 0.0f));
+    bd.linear_velocity = p3_add(p3_scale(p3_sub(to, from), 1.0f / seconds), p3_v3(0.0f, 0.5f * 9.81f * seconds, 0.0f));
     bd.density = 6000.0f;
     bd.rolling_resistance = 0.05f;
-    f3_body *ball = f3_world_create_body(world, &bd);
+    p3_body *ball = p3_world_create_body(world, &bd);
     if (ball) {
         body_color[ball->index] = 5;
         mesh_for(&bd.shape);
@@ -896,19 +896,19 @@ static void tour_step(void)
 {
     float t = (float)tour.step * FIXED_DT;
     if (tour_at(15.3f)) /* a rain over the paddle, long after the car has gone */
-        for (int i = 0; i < 40; i++) drop(i % 3, f3_v3(frand(-2.5f, 3.0f), 6.0f + frand(0.0f, 8.0f), frand(-2.5f, 2.5f)));
-    if (tour_at(22.6f) && wrecker) f3_body_set_velocity(wrecker, f3_v3(-8.5f, 0.0f, 0.0f), f3_v3_zero()); /* back, and then in */
-    if (tour_at(31.4f)) tour_fire(f3_v3(7.0f, 2.4f, 9.0f), f3_v3(7.0f, 1.4f, -2.0f), 0.45f);
+        for (int i = 0; i < 40; i++) drop(i % 3, p3_v3(frand(-2.5f, 3.0f), 6.0f + frand(0.0f, 8.0f), frand(-2.5f, 2.5f)));
+    if (tour_at(22.6f) && wrecker) p3_body_set_velocity(wrecker, p3_v3(-8.5f, 0.0f, 0.0f), p3_v3_zero()); /* back, and then in */
+    if (tour_at(31.4f)) tour_fire(p3_v3(7.0f, 2.4f, 9.0f), p3_v3(7.0f, 1.4f, -2.0f), 0.45f);
     if (tour_at(38.6f))
-        for (int i = 0; i < 6; i++) drop(i % 3, f3_v3(-2.0f + 0.8f * (float)i, 3.0f + 0.7f * (float)(i % 2), 8.5f));
+        for (int i = 0; i < 6; i++) drop(i % 3, p3_v3(-2.0f + 0.8f * (float)i, 3.0f + 0.7f * (float)(i % 2), 8.5f));
     if (tour_at(45.9f))
-        for (int i = 0; i < 5; i++) drop(i % 2 ? 0 : 1, f3_v3(4.9f + 0.55f * (float)i, 6.0f + 0.9f * (float)i, -7.2f));
+        for (int i = 0; i < 5; i++) drop(i % 2 ? 0 : 1, p3_v3(4.9f + 0.55f * (float)i, 6.0f + 0.9f * (float)i, -7.2f));
 
     int k = 0;
     while (k + 1 < TOUR_INPUTS && t >= tour_inputs[k + 1].at) k++;
     float h = FIXED_DT * tour_time_scale(t);
     drive_car(tour_inputs[k].throttle, tour_inputs[k].turn, tour_inputs[k].handbrake, h);
-    f3_world_step(world, h);
+    p3_world_step(world, h);
     tour.step++;
 }
 
@@ -928,9 +928,9 @@ static void tour_stop(void)
     settings.sleep_tint = 1;
 }
 
-static f3_vec3 orbit(f3_vec3 centre, float radius, float rise, float angle)
+static p3_vec3 orbit(p3_vec3 centre, float radius, float rise, float angle)
 {
-    return f3_add(centre, f3_v3(radius * sinf(angle), rise, radius * cosf(angle)));
+    return p3_add(centre, p3_v3(radius * sinf(angle), rise, radius * cosf(angle)));
 }
 
 /* the camera at screen time t, dt after the last call */
@@ -943,55 +943,55 @@ static void tour_camera(float t, float dt)
     tour.shot = shot;
     settings.sleep_tint = shot == TOUR_SHOTS - 1; /* the last shot shows the islands asleep */
 
-    f3_vec3 eye, look;
+    p3_vec3 eye, look;
     int track = 0; /* follow the car: turn towards it smoothly, the way a camera operator would */
     switch (shot) {
     case 0: /* the whole scene from high up, coming down */
-        eye = orbit(f3_v3(0.0f, 0.0f, -1.0f), 27.0f - 6.0f * between(u, 0, 7), 15.0f - 6.0f * between(u, 0, 7),
+        eye = orbit(p3_v3(0.0f, 0.0f, -1.0f), 27.0f - 6.0f * between(u, 0, 7), 15.0f - 6.0f * between(u, 0, 7),
                     0.95f - 0.75f * u / 7.0f);
-        look = f3_v3(0.0f, 1.0f, -2.0f);
+        look = p3_v3(0.0f, 1.0f, -2.0f);
         break;
     case 1: /* low, ahead of the car, as it sets off for the ramp and goes by */
-        eye = f3_v3(-6.8f, 2.9f, 8.6f);
-        look = car ? car->chassis->position : f3_v3(2.5f, 0.8f, 5.0f);
+        eye = p3_v3(-6.8f, 2.9f, 8.6f);
+        look = car ? car->chassis->position : p3_v3(2.5f, 0.8f, 5.0f);
         track = 1;
         break;
     case 2: /* from the side as it leaves the ramp */
-        eye = f3_v3(-12.0f, 2.2f, -3.0f);
-        look = car ? f3_add(car->chassis->position, f3_v3(0.0f, -0.3f, 0.0f)) : f3_v3(-10.0f, 2.0f, 5.0f);
+        eye = p3_v3(-12.0f, 2.2f, -3.0f);
+        look = car ? p3_add(car->chassis->position, p3_v3(0.0f, -0.3f, 0.0f)) : p3_v3(-10.0f, 2.0f, 5.0f);
         track = 1;
         break;
     case 3: /* ahead of where it lands, as it comes down and skids to a stop */
-        eye = f3_v3(-23.0f, 4.4f, 1.0f);
-        look = car ? car->chassis->position : f3_v3(-20.0f, 2.0f, 6.0f);
+        eye = p3_v3(-23.0f, 4.4f, 1.0f);
+        look = car ? car->chassis->position : p3_v3(-20.0f, 2.0f, 6.0f);
         track = 1;
         break;
     case 4: /* the rain over the paddle, the camera coming down as the bodies do */
-        eye = f3_lerp(f3_v3(6.5f, 7.0f, 9.0f), f3_v3(4.5f, 3.6f, 6.5f), between(u, 0, 7.5f));
-        look = f3_lerp(f3_v3(0.3f, 4.5f, 0.0f), f3_v3(0.3f, 0.8f, 0.0f), between(u, 0, 3.0f));
+        eye = p3_lerp(p3_v3(6.5f, 7.0f, 9.0f), p3_v3(4.5f, 3.6f, 6.5f), between(u, 0, 7.5f));
+        look = p3_lerp(p3_v3(0.3f, 4.5f, 0.0f), p3_v3(0.3f, 0.8f, 0.0f), between(u, 0, 3.0f));
         break;
     case 5: /* the wrecking ball swings into the pyramid, seen from behind it */
-        eye = f3_lerp(f3_v3(-6.0f, 3.4f, -15.5f), f3_v3(-2.5f, 2.4f, -12.0f), between(u, 0, 5.0f));
-        look = f3_lerp(f3_v3(-3.8f, 3.4f, -6.5f), f3_v3(-1.0f, 1.8f, -6.5f), between(u, 2.0f, 5.0f));
+        eye = p3_lerp(p3_v3(-6.0f, 3.4f, -15.5f), p3_v3(-2.5f, 2.4f, -12.0f), between(u, 0, 5.0f));
+        look = p3_lerp(p3_v3(-3.8f, 3.4f, -6.5f), p3_v3(-1.0f, 1.8f, -6.5f), between(u, 2.0f, 5.0f));
         break;
     case 6: /* a heavy ball through the tower of planks */
-        eye = f3_lerp(f3_v3(13.0f, 1.6f, 2.0f), f3_v3(11.5f, 2.4f, -0.2f), between(u, 0, 7));
-        look = f3_v3(7.0f, 1.3f, -2.0f);
+        eye = p3_lerp(p3_v3(13.0f, 1.6f, 2.0f), p3_v3(11.5f, 2.4f, -0.2f), between(u, 0, 7));
+        look = p3_v3(7.0f, 1.3f, -2.0f);
         break;
     case 7: /* along the bridge as bodies land on it */
-        eye = f3_lerp(f3_v3(-6.0f, 1.1f, 12.5f), f3_v3(5.5f, 1.9f, 12.5f), between(u, 0, 8));
-        look = f3_v3(f3_lerp(f3_v3(-1.5f, 0, 0), f3_v3(1.5f, 0, 0), between(u, 0, 8)).x, 0.8f, 8.5f);
+        eye = p3_lerp(p3_v3(-6.0f, 1.1f, 12.5f), p3_v3(5.5f, 1.9f, 12.5f), between(u, 0, 8));
+        look = p3_v3(p3_lerp(p3_v3(-1.5f, 0, 0), p3_v3(1.5f, 0, 0), between(u, 0, 8)).x, 0.8f, 8.5f);
         break;
     case 8: /* round the windmill, behind it */
-        eye = orbit(f3_v3(6.0f, 2.2f, -7.2f), 6.5f, 0.6f, 2.5f + 1.0f * u / 6.0f);
-        look = f3_v3(6.0f, 2.2f, -7.2f);
+        eye = orbit(p3_v3(6.0f, 2.2f, -7.2f), 6.5f, 0.6f, 2.5f + 1.0f * u / 6.0f);
+        look = p3_v3(6.0f, 2.2f, -7.2f);
         break;
     default: /* rising over the scene as it falls asleep */
-        eye = f3_lerp(f3_v3(4.0f, 3.0f, 19.0f), f3_v3(0.0f, 21.0f, 25.0f), between(u, 0, 12));
-        look = f3_v3(0.0f, 0.0f, -2.0f);
+        eye = p3_lerp(p3_v3(4.0f, 3.0f, 19.0f), p3_v3(0.0f, 21.0f, 25.0f), between(u, 0, 12));
+        look = p3_v3(0.0f, 0.0f, -2.0f);
         break;
     }
-    if (track && !cut) look = f3_lerp(tour.look, look, 1.0f - expf(-8.0f * dt));
+    if (track && !cut) look = p3_lerp(tour.look, look, 1.0f - expf(-8.0f * dt));
     tour.look = look;
     camera_look_at(eye, look);
 }
@@ -1010,21 +1010,21 @@ static void tour_overlay(float t)
     for (int i = 0; i < TOUR_CAPTIONS; i++) {
         const tour_caption *c = &tour_captions[i];
         if (t < c->begin || t >= c->end) continue;
-        float typed = 28.0f * f3_minf(t - c->begin, c->end - t); /* characters, in and back out */
+        float typed = 28.0f * p3_minf(t - c->begin, c->end - t); /* characters, in and back out */
         int big = height / 110 > 1 ? height / 110 : 1, fine = height / 240 > 1 ? height / 240 : 1;
         int x = width / 16, title_h = 8 * big, line_h = 8 * fine;
         int y = height - bar - height / 20 - title_h - line_h - 3 * fine;
-        int n = (int)f3_minf(typed, (float)strlen(c->title));
+        int n = (int)p3_minf(typed, (float)strlen(c->title));
         ui.scale = big;
         r3_ui_text(&ui, x, y, r3_rgb565(255, 255, 255), "%.*s", n, c->title);
-        n = (int)f3_minf(f3_maxf(typed - 4.0f, 0.0f), (float)strlen(c->subtitle));
+        n = (int)p3_minf(p3_maxf(typed - 4.0f, 0.0f), (float)strlen(c->subtitle));
         ui.scale = fine;
         r3_ui_text(&ui, x + fine, y + title_h + 3 * fine, r3_rgb565(215, 222, 235), "%.*s", n, c->subtitle);
     }
     r3_ui_end(&ui);
     ui.scale = scale;
 
-    float black = f3_maxf(1.0f - between(t, 0.0f, 1.6f), between(t, TOUR_LENGTH - 2.2f, TOUR_LENGTH - 0.2f));
+    float black = p3_maxf(1.0f - between(t, 0.0f, 1.6f), between(t, TOUR_LENGTH - 2.2f, TOUR_LENGTH - 0.2f));
     if (black > 0.0f) r3_fill_rect(&ctx, 0, 0, width, height, 0, (uint8_t)(255.0f * black));
 }
 
@@ -1089,32 +1089,32 @@ static void present(HDC dc)
 
 static void shoot(void)
 {
-    f3_vec3 f = camera_forward();
-    f3_body_def bd = f3_body_def_default();
-    bd.shape = f3_sphere(0.3f);
-    bd.position = f3_madd(camera.eye, f, 0.8f);
-    bd.linear_velocity = f3_scale(f, 28.0f);
+    p3_vec3 f = camera_forward();
+    p3_body_def bd = p3_body_def_default();
+    bd.shape = p3_sphere(0.3f);
+    bd.position = p3_madd(camera.eye, f, 0.8f);
+    bd.linear_velocity = p3_scale(f, 28.0f);
     bd.density = 4000.0f;
     bd.restitution = 0.3f;
     bd.rolling_resistance = 0.05f;
-    f3_body *b = f3_world_create_body(world, &bd);
+    p3_body *b = p3_world_create_body(world, &bd);
     if (b) { body_color[b->index] = 5; mesh_for(&bd.shape); }
 }
 
 /* the ground some way ahead of the camera */
-static f3_vec3 ground_ahead(float distance)
+static p3_vec3 ground_ahead(float distance)
 {
-    f3_vec3 f = camera_forward();
-    f3_vec3 at = f3_madd(camera.eye, f3_normalize(f3_v3(f.x, 0.0f, f.z)), distance);
-    at.x = f3_clampf(at.x, -WORLD_HALF + 4.0f, WORLD_HALF - 4.0f);
-    at.z = f3_clampf(at.z, -WORLD_HALF + 4.0f, WORLD_HALF - 4.0f);
+    p3_vec3 f = camera_forward();
+    p3_vec3 at = p3_madd(camera.eye, p3_normalize(p3_v3(f.x, 0.0f, f.z)), distance);
+    at.x = p3_clampf(at.x, -WORLD_HALF + 4.0f, WORLD_HALF - 4.0f);
+    at.z = p3_clampf(at.z, -WORLD_HALF + 4.0f, WORLD_HALF - 4.0f);
     at.y = terrain_height(at.x, at.z);
     return at;
 }
 
-static void drop_in_front(int kind) { drop(kind, f3_add(ground_ahead(5.0f), f3_v3(0.0f, 4.0f, 0.0f))); }
+static void drop_in_front(int kind) { drop(kind, p3_add(ground_ahead(5.0f), p3_v3(0.0f, 4.0f, 0.0f))); }
 
-static void pyramid_in_front(void) { pyramid(f3_add(ground_ahead(8.0f), f3_v3(0.0f, 0.05f, 0.0f)), 5); }
+static void pyramid_in_front(void) { pyramid(p3_add(ground_ahead(8.0f), p3_v3(0.0f, 0.05f, 0.0f)), 5); }
 
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
 {
@@ -1220,17 +1220,17 @@ static void fly(float dt)
     if (looking) {
         camera.yaw += look_dx * 0.0025f;
         camera.pitch -= look_dy * 0.0025f;
-        camera.pitch = f3_clampf(camera.pitch, -1.5f, 1.5f);
+        camera.pitch = p3_clampf(camera.pitch, -1.5f, 1.5f);
     }
     look_dx = look_dy = 0.0f;
     float speed = (key_held[VK_SHIFT] ? 14.0f : 5.0f) * dt;
-    f3_vec3 f = camera_forward(), right = f3_v3(cosf(camera.yaw), 0.0f, sinf(camera.yaw));
+    p3_vec3 f = camera_forward(), right = p3_v3(cosf(camera.yaw), 0.0f, sinf(camera.yaw));
     float move_f = (float)(key_held['W'] - key_held['S']), move_r = (float)(key_held['D'] - key_held['A']);
     float move_u = (float)(key_held['E'] - key_held['Q']);
-    if (held) held_distance = f3_clampf(held_distance + wheel * 0.8f, 1.5f, 40.0f);
+    if (held) held_distance = p3_clampf(held_distance + wheel * 0.8f, 1.5f, 40.0f);
     else move_f += wheel * 4.0f;
     wheel = 0.0f;
-    camera.eye = f3_add(camera.eye, f3_scale(f3_add(f3_scale(f, move_f), f3_add(f3_scale(right, move_r), f3_v3(0, move_u, 0))), speed));
+    camera.eye = p3_add(camera.eye, p3_scale(p3_add(p3_scale(f, move_f), p3_add(p3_scale(right, move_r), p3_v3(0, move_u, 0))), speed));
 }
 
 /* picking up: a ray from the mouse; the hit point of a dynamic body becomes the handle */
@@ -1242,13 +1242,13 @@ static void handle_click(void)
     if (settings.show_panel && ((mouse_x < margin + panel_w && mouse_y < panel_bottom[0]) ||
                                 (mouse_x > width - margin - panel_w && mouse_y < panel_bottom[1])))
         return; /* the UI's */
-    f3_raycast_hit hit;
-    f3_vec3 dir = pixel_ray(mouse_x, mouse_y);
-    if (f3_world_raycast(world, camera.eye, dir, 200.0f, NULL, &hit) && hit.body->type == F3_DYNAMIC) {
+    p3_raycast_hit hit;
+    p3_vec3 dir = pixel_ray(mouse_x, mouse_y);
+    if (p3_world_raycast(world, camera.eye, dir, 200.0f, NULL, &hit) && hit.body->type == P3_DYNAMIC) {
         held = hit.body;
-        held_anchor = f3_body_to_local(held, hit.point);
+        held_anchor = p3_body_to_local(held, hit.point);
         held_distance = hit.distance;
-        f3_body_wake(held);
+        p3_body_wake(held);
     }
 }
 
@@ -1256,16 +1256,16 @@ static void handle_click(void)
 static void drag(float dt)
 {
     if (!held || !mouse_down) { held = NULL; return; }
-    f3_vec3 target = f3_madd(camera.eye, pixel_ray(mouse_x, mouse_y), held_distance);
-    f3_vec3 p = f3_body_to_world(held, held_anchor);
-    f3_vec3 v = f3_body_point_velocity(held, p);
-    f3_vec3 desired = f3_scale(f3_sub(target, p), 12.0f);
-    f3_vec3 impulse = f3_scale(f3_sub(desired, v), held->mass * 0.25f);
-    impulse = f3_add(impulse, f3_scale(f3_v3(0, 9.81f, 0), held->mass * dt)); /* carry its weight */
-    float limit = held->mass * 60.0f * dt, l = f3_len(impulse);
-    if (l > limit) impulse = f3_scale(impulse, limit / l);
-    f3_body_apply_impulse(held, impulse, p);
-    held->angular_velocity = f3_scale(held->angular_velocity, 0.95f);
+    p3_vec3 target = p3_madd(camera.eye, pixel_ray(mouse_x, mouse_y), held_distance);
+    p3_vec3 p = p3_body_to_world(held, held_anchor);
+    p3_vec3 v = p3_body_point_velocity(held, p);
+    p3_vec3 desired = p3_scale(p3_sub(target, p), 12.0f);
+    p3_vec3 impulse = p3_scale(p3_sub(desired, v), held->mass * 0.25f);
+    impulse = p3_add(impulse, p3_scale(p3_v3(0, 9.81f, 0), held->mass * dt)); /* carry its weight */
+    float limit = held->mass * 60.0f * dt, l = p3_len(impulse);
+    if (l > limit) impulse = p3_scale(impulse, limit / l);
+    p3_body_apply_impulse(held, impulse, p);
+    held->angular_velocity = p3_scale(held->angular_velocity, 0.95f);
 }
 
 static double physics_ms;
@@ -1280,20 +1280,20 @@ static void draw_ui(double render_ms, double fps)
     r3_ui_begin(&ui, &in);
     int s = ui.scale, line = r3_ui_line_height(&ui);
     uint16_t dim = r3_rgb565(40, 50, 70);
-    f3_world_stats st = f3_world_get_stats(world);
+    p3_world_stats st = p3_world_get_stats(world);
     if (settings.show_panel) {
         int panel_width = 150 * s, margin = 4 * s;
-        r3_ui_panel_begin(&ui, "F3D physics", margin, margin, panel_width, 0);
+        r3_ui_panel_begin(&ui, "P3DSR physics", margin, margin, panel_width, 0);
         r3_ui_label(&ui, "%.0f fps, draw %.1f ms", fps, render_ms);
         r3_ui_label(&ui, "physics %.2f ms", physics_ms);
         r3_ui_label(&ui, "%d bodies, %d awake", st.bodies, st.awake_bodies);
         r3_ui_label(&ui, "%d pairs, %d contacts", st.pairs, st.contacts);
         r3_ui_label(&ui, "%d joints, %d vehicle", st.joints, st.vehicles);
-        if (car) r3_ui_label(&ui, "car %.0f km/h", fabsf(f3_vehicle_speed(car)) * 3.6f);
+        if (car) r3_ui_label(&ui, "car %.0f km/h", fabsf(p3_vehicle_speed(car)) * 3.6f);
         r3_ui_label(&ui, "%dx%d, %d tris", width, height, triangles_drawn);
         r3_ui_checkbox(&ui, "Paused (P)", &settings.paused);
         if (r3_ui_checkbox(&ui, "Paddle", &settings.paddle_on) && paddle)
-            f3_body_set_velocity(paddle, f3_v3_zero(), f3_v3(0.0f, settings.paddle_on ? 0.5f : 0.0f, 0.0f));
+            p3_body_set_velocity(paddle, p3_v3_zero(), p3_v3(0.0f, settings.paddle_on ? 0.5f : 0.0f, 0.0f));
         r3_ui_checkbox(&ui, "Shadows (H)", &settings.shadows);
         r3_ui_checkbox(&ui, "Contacts (C)", &settings.contacts);
         r3_ui_checkbox(&ui, "Joints (J)", &settings.joints);
@@ -1331,20 +1331,20 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
 
     make_textures();
     make_terrain();
-    f3_world_def wd = f3_world_def_default();
+    p3_world_def wd = p3_world_def_default();
     wd.max_bodies = MAX_BODIES;
-    world = f3_world_create(&wd);
+    world = p3_world_create(&wd);
     if (!world || !terrain_collision) {
-        MessageBoxA(NULL, "Out of memory", "F3D demo", MB_ICONERROR);
+        MessageBoxA(NULL, "Out of memory", "P3DSR demo", MB_ICONERROR);
         return 1;
     }
     build_tyre(CAR_RADIUS, 0.26f);
     reset_world();
     scratch = (r3_clip_vertex *)malloc(sizeof *scratch * (size_t)scratch_capacity);
     set_resolution(resolution);
-    camera_look_at(f3_v3(-3.0f, 7.0f, 14.0f), f3_v3(0.0f, 0.5f, -2.0f));
+    camera_look_at(p3_v3(-3.0f, 7.0f, 14.0f), p3_v3(0.0f, 0.5f, -2.0f));
 
-    /* f3d_demo --readme: no window. Renders the README pictures at 480x270 next to the exe: a rain of bodies and a
+    /* p3dsr_demo --readme: no window. Renders the README pictures at 480x270 next to the exe: a rain of bodies and a
        ball through the pyramid (readme_hero.bmp), the contact points once it has settled (readme_contacts.bmp), the
        sleeping bodies tinted dark (readme_sleep.bmp), and the joints: the wrecking ball (readme_wrecking.bmp) and
        the bridge (readme_bridge.bmp). */
@@ -1354,29 +1354,29 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
         char *slash = strrchr(folder, '\\');
         if (slash) *slash = '\0';
         set_resolution(0);
-        f3_vec3 hero_eye = f3_v3(-11.0f, 4.8f, 7.5f);
+        p3_vec3 hero_eye = p3_v3(-11.0f, 4.8f, 7.5f);
         for (int step = 0; step <= 720; step++) {
             if (step == 20) rain();
             if (step == 40) {
                 /* a heavy ball that reaches the middle of the pyramid half a second later, gravity included */
                 const float t = 0.5f;
-                f3_vec3 from = f3_v3(-6.0f, 3.0f, 2.0f), to = f3_v3(0.0f, 1.3f, -6.5f);
-                f3_body_def bd = f3_body_def_default();
-                bd.shape = f3_sphere(0.35f);
+                p3_vec3 from = p3_v3(-6.0f, 3.0f, 2.0f), to = p3_v3(0.0f, 1.3f, -6.5f);
+                p3_body_def bd = p3_body_def_default();
+                bd.shape = p3_sphere(0.35f);
                 bd.position = from;
-                bd.linear_velocity = f3_add(f3_scale(f3_sub(to, from), 1.0f / t), f3_v3(0.0f, 0.5f * 9.81f * t, 0.0f));
+                bd.linear_velocity = p3_add(p3_scale(p3_sub(to, from), 1.0f / t), p3_v3(0.0f, 0.5f * 9.81f * t, 0.0f));
                 bd.density = 6000.0f;
-                f3_body *ball = f3_world_create_body(world, &bd);
+                p3_body *ball = p3_world_create_body(world, &bd);
                 if (ball) { body_color[ball->index] = 5; mesh_for(&bd.shape); }
             }
             if (step == 84) {
-                camera_look_at(hero_eye, f3_v3(0.5f, 1.4f, -5.5f));
+                camera_look_at(hero_eye, p3_v3(0.5f, 1.4f, -5.5f));
                 render();
                 snprintf(path, sizeof path, "%s\\readme_hero.bmp", folder);
                 save_bmp_565(path, color_buffer, width, height);
             }
             if (step == 92) {
-                camera_look_at(f3_v3(-3.4f, 2.4f, -10.2f), f3_v3(0.2f, 1.0f, -6.4f)); /* the sunny side */
+                camera_look_at(p3_v3(-3.4f, 2.4f, -10.2f), p3_v3(0.2f, 1.0f, -6.4f)); /* the sunny side */
                 settings.contacts = 1;
                 render();
                 settings.contacts = 0;
@@ -1384,46 +1384,46 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
                 save_bmp_565(path, color_buffer, width, height);
             }
             if (step == 720) {
-                camera_look_at(f3_v3(3.0f, 11.0f, 13.0f), f3_v3(0.0f, 0.0f, -3.0f));
+                camera_look_at(p3_v3(3.0f, 11.0f, 13.0f), p3_v3(0.0f, 0.0f, -3.0f));
                 render();
                 snprintf(path, sizeof path, "%s\\readme_sleep.bmp", folder);
                 save_bmp_565(path, color_buffer, width, height);
             }
-            f3_world_step(world, FIXED_DT);
+            p3_world_step(world, FIXED_DT);
         }
         /* the joints, their anchors marked: the wrecking ball swung into the pyramid (readme_wrecking.bmp), and
            bodies dropped on the bridge (readme_bridge.bmp) */
         reset_world();
         settings.joints = 1;
-        if (wrecker) f3_body_set_velocity(wrecker, f3_v3(8.0f, 0.0f, 0.0f), f3_v3_zero());
-        for (int i = 0; i < 6; i++) drop(i % 3, f3_v3(-2.0f + 0.8f * (float)i, 3.0f + 0.7f * (float)(i % 2), 8.5f));
+        if (wrecker) p3_body_set_velocity(wrecker, p3_v3(8.0f, 0.0f, 0.0f), p3_v3_zero());
+        for (int i = 0; i < 6; i++) drop(i % 3, p3_v3(-2.0f + 0.8f * (float)i, 3.0f + 0.7f * (float)(i % 2), 8.5f));
         for (int step = 0; step <= 75; step++) {
             if (step == 40) {
-                camera_look_at(f3_v3(-1.5f, 3.4f, 0.5f), f3_v3(-2.8f, 1.9f, -6.5f));
+                camera_look_at(p3_v3(-1.5f, 3.4f, 0.5f), p3_v3(-2.8f, 1.9f, -6.5f));
                 render();
                 snprintf(path, sizeof path, "%s\\readme_wrecking.bmp", folder);
                 save_bmp_565(path, color_buffer, width, height);
             }
             if (step == 75) {
-                camera_look_at(f3_v3(1.0f, 3.3f, 14.0f), f3_v3(0.0f, 0.9f, 8.5f));
+                camera_look_at(p3_v3(1.0f, 3.3f, 14.0f), p3_v3(0.0f, 0.9f, 8.5f));
                 render();
                 snprintf(path, sizeof path, "%s\\readme_bridge.bmp", folder);
                 save_bmp_565(path, color_buffer, width, height);
             }
-            f3_world_step(world, FIXED_DT);
+            p3_world_step(world, FIXED_DT);
         }
         settings.joints = 0;
         /* the car up the ramp at full throttle, caught in the air (readme_car.bmp) */
         reset_world();
         for (int step = 0, airborne = 0; step <= 300 && car; step++) {
             drive_car(1.0f, 0.0f, 0, FIXED_DT);
-            f3_world_step(world, FIXED_DT);
+            p3_world_step(world, FIXED_DT);
             int flying = car->chassis->position.x < -8.0f;
             for (int i = 0; i < car->wheel_count; i++) flying &= !car->wheels[i].contact;
             airborne = flying ? airborne + 1 : 0;
             if (airborne == 8 || step == 300) {
-                f3_vec3 c = car->chassis->position; /* from the sunny side */
-                camera_look_at(f3_v3(c.x + 4.0f, 2.4f, c.z - 7.5f), f3_v3(c.x + 0.8f, c.y - 0.4f, c.z));
+                p3_vec3 c = car->chassis->position; /* from the sunny side */
+                camera_look_at(p3_v3(c.x + 4.0f, 2.4f, c.z - 7.5f), p3_v3(c.x + 0.8f, c.y - 0.4f, c.z));
                 render();
                 snprintf(path, sizeof path, "%s\\readme_car.bmp", folder);
                 save_bmp_565(path, color_buffer, width, height);
@@ -1433,7 +1433,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
         return 0;
     }
 
-    /* f3d_demo --frames [--fps N] [--small]: no window. Plays the tour and saves it frame by frame, N a second
+    /* p3dsr_demo --frames [--fps N] [--small]: no window. Plays the tour and saves it frame by frame, N a second
        (60 unless given), at 1280 x 720 (480 x 270 with --small), as frames\frame_<n>.bmp next to the exe: a video
        made from them is smooth whatever the computer. About 1.8 MB a frame at 1280 x 720. */
     if (strstr(command_line, "--frames")) {
@@ -1461,7 +1461,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
         return 0;
     }
 
-    /* f3d_demo --capture: no window. Simulates the scene, with a rain of bodies at 1 s, and saves frames at 0, 1.5
+    /* p3dsr_demo --capture: no window. Simulates the scene, with a rain of bodies at 1 s, and saves frames at 0, 1.5
        and 6 seconds (capture_<t>.bmp) and the timings (capture.txt) next to the exe. */
     if (strstr(command_line, "--capture")) {
         char folder[MAX_PATH], path[MAX_PATH + 64];
@@ -1481,20 +1481,20 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
                 render();
                 snprintf(path, sizeof path, "%s\\capture_%d.bmp", folder, step);
                 save_bmp_565(path, color_buffer, width, height);
-                f3_world_stats st = f3_world_get_stats(world);
+                p3_world_stats st = p3_world_get_stats(world);
                 if (log) fprintf(log, "t=%.2f s: %d bodies, %d awake, %d pairs, %d contacts\n", step * FIXED_DT, st.bodies,
                                  st.awake_bodies, st.pairs, st.contacts);
                 if (shot < 2) shot++;
             }
-            f3_world_step(world, FIXED_DT);
-            double ms = f3_world_get_stats(world).step_ms;
+            p3_world_step(world, FIXED_DT);
+            double ms = p3_world_get_stats(world).step_ms;
             total_ms += ms;
             if (ms > worst_ms) worst_ms = ms;
-            for (int i = 0; i < f3_world_joint_capacity(world); i++) {
-                const f3_joint *j = f3_world_joint(world, i);
+            for (int i = 0; i < p3_world_joint_capacity(world); i++) {
+                const p3_joint *j = p3_world_joint(world, i);
                 if (!j) continue;
-                f3_vec3 pa = j->a ? f3_body_to_world(j->a, j->local_anchor_a) : j->local_anchor_a;
-                float gap = j->type == F3_JOINT_DISTANCE ? 0.0f : f3_len(f3_sub(f3_body_to_world(j->b, j->local_anchor_b), pa));
+                p3_vec3 pa = j->a ? p3_body_to_world(j->a, j->local_anchor_a) : j->local_anchor_a;
+                float gap = j->type == P3_JOINT_DISTANCE ? 0.0f : p3_len(p3_sub(p3_body_to_world(j->b, j->local_anchor_b), pa));
                 if (gap > worst_gap) worst_gap = gap;
             }
         }
@@ -1513,12 +1513,12 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
     wc.hInstance = instance;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
-    wc.lpszClassName = "F3DDemo";
+    wc.lpszClassName = "P3DSRDemo";
     RegisterClassA(&wc);
     RECT r = { 0, 0, 1280, 720 };
     DWORD style = WS_OVERLAPPEDWINDOW;
     AdjustWindowRect(&r, style, FALSE);
-    window = CreateWindowA("F3DDemo", "F3D - physics demo", style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
+    window = CreateWindowA("P3DSRDemo", "P3DSR - physics demo", style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
                            r.bottom - r.top, NULL, NULL, instance, NULL);
     ShowWindow(window, show);
     tour_start(); /* it plays until a key or the mouse takes over */
@@ -1569,20 +1569,20 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
             while (accumulator >= FIXED_DT && steps < 4) {
                 drag(FIXED_DT);
                 drive_car_by_keys(FIXED_DT);
-                f3_world_step(world, FIXED_DT);
+                p3_world_step(world, FIXED_DT);
                 accumulator -= FIXED_DT;
                 steps++;
             }
             if (steps == 4) accumulator = 0.0;
             if (steps) physics_ms = physics_ms * 0.9 + (now_seconds() - begin) * 1000.0 / steps * 0.1;
             /* whatever fell over the walls goes */
-            int capacity = f3_world_body_capacity(world);
+            int capacity = p3_world_body_capacity(world);
             for (int i = 0; i < capacity; i++) {
-                f3_body *b = f3_world_body(world, i);
-                if (b && b->type == F3_DYNAMIC && b->position.y < -20.0f) {
+                p3_body *b = p3_world_body(world, i);
+                if (b && b->type == P3_DYNAMIC && b->position.y < -20.0f) {
                     if (b == held) held = NULL;
                     if (car && b == car->chassis) car = NULL; /* its vehicle goes with it */
-                    f3_world_destroy_body(world, b);
+                    p3_world_destroy_body(world, b);
                 }
             }
         } else if (!tour.active) {
@@ -1606,18 +1606,18 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
             fps = fps_frames / (now - fps_clock);
             fps_frames = 0;
             fps_clock = now;
-            f3_world_stats st = f3_world_get_stats(world);
+            p3_world_stats st = p3_world_get_stats(world);
             if (tour.active)
-                snprintf(title, sizeof title, "F3D - physics demo  |  the tour: any key or the mouse takes over, T plays it again");
+                snprintf(title, sizeof title, "P3DSR - physics demo  |  the tour: any key or the mouse takes over, T plays it again");
             else
-                snprintf(title, sizeof title, "F3D - physics demo  |  %d bodies  |  %.0f fps  |  physics %.2f ms  |  draw %.1f ms",
+                snprintf(title, sizeof title, "P3DSR - physics demo  |  %d bodies  |  %.0f fps  |  physics %.2f ms  |  draw %.1f ms",
                          st.bodies, fps, physics_ms, render_ms);
             SetWindowTextA(window, title);
         }
     }
 
     DestroyWindow(window);
-    f3_world_destroy(world);
-    f3_mesh_destroy(terrain_collision);
+    p3_world_destroy(world);
+    p3_mesh_destroy(terrain_collision);
     return 0;
 }

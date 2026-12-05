@@ -1,4 +1,4 @@
-# F3D
+# P3DSR
 
 **A small rigid body physics engine in C99** by [PapaiArt](https://github.com/Papaiart).
 
@@ -8,9 +8,9 @@ ramp with four balls and a tower of planks](docs/images/hero.png)
 *A rain of 40 bodies over a terrain mesh while a heavy ball goes through the pyramid, drawn by the
 [R3D](https://github.com/Papaiart/r3d) software renderer at 480 x 270 (shown at 2x). With all 120 bodies, 25
 joints and a car in the scene a physics step takes 0.77 ms on average on one core of a desktop CPU. Rendered by
-`f3d_demo --readme` ([demo/main.c](demo/main.c)).*
+`p3dsr_demo --readme` ([demo/main.c](demo/main.c)).*
 
-F3D simulates spheres, capsules and boxes that fall, roll, slide, stack and bounce, against each other and
+P3DSR simulates spheres, capsules and boxes that fall, roll, slide, stack and bounce, against each other and
 against triangle meshes, joins them with ball, hinge, slider, fixed and distance joints, and drives cars on ray
 cast wheels. It needs only the C standard library, keeps no global state, and the same scene stepped
 the same way gives the same result bit for bit. It draws nothing: read each body's position and orientation and
@@ -39,81 +39,81 @@ draw it with whatever renderer you use.
 
 ## Getting started
 
-The sources can be dropped into any project: add the five `.c` files and include `f3d.h`. Any C99 compiler
+The sources can be dropped into any project: add the five `.c` files and include `p3dsr.h`. Any C99 compiler
 will do (on Linux and macOS link with `-lm`). CMake is there for convenience:
 
 ```bash
 cmake -S . -B build
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-build/Release/f3d_demo.exe            # Windows only, see below
+build/Release/p3dsr_demo.exe          # Windows only, see below
 ```
 
 The demo is a Win32 program drawn with [R3D](https://github.com/Papaiart/r3d): CMake downloads it the first time
 it configures (a fixed commit, checked against its hash), so the first configure needs the internet. To build it
 from a copy of R3D you already have, pass `-DFETCHCONTENT_SOURCE_DIR_R3D=path/to/r3d`; to leave the demo out,
-`-DF3D_BUILD_DEMO=OFF`.
+`-DP3DSR_BUILD_DEMO=OFF`.
 
 As a git submodule of your project (the demo and the tests are left out, and nothing is downloaded):
 
 ```cmake
-add_subdirectory(f3d)
-target_link_libraries(my_game PRIVATE f3d::f3d)
+add_subdirectory(p3dsr)
+target_link_libraries(my_game PRIVATE p3dsr::p3dsr)
 ```
 
 | Files | What they are |
 |---|---|
-| `f3d.h` | The API: shapes, bodies, joints, vehicles, the world, contacts, ray casts |
-| `f3d_math.h` | Vectors, quaternions and 3x3 matrices, all `static inline` |
-| `f3d_world.c` | Bodies, the step (broad phase, solver, integration, sleeping) and ray casts |
-| `f3d_collide.c` | The narrow phase: contact manifolds for every pair of shapes |
-| `f3d_joint.c` | The joints: their velocity constraints and the position pass |
-| `f3d_vehicle.c` | The vehicles: the wheels' rays, suspension, tyres, drive and brakes |
-| `f3d_mesh.c` | Triangle meshes and their bounding volume hierarchy (`f3d_internal.h` is private to the engine) |
+| `p3dsr.h` | The API: shapes, bodies, joints, vehicles, the world, contacts, ray casts |
+| `p3dsr_math.h` | Vectors, quaternions and 3x3 matrices, all `static inline` |
+| `p3dsr_world.c` | Bodies, the step (broad phase, solver, integration, sleeping) and ray casts |
+| `p3dsr_collide.c` | The narrow phase: contact manifolds for every pair of shapes |
+| `p3dsr_joint.c` | The joints: their velocity constraints and the position pass |
+| `p3dsr_vehicle.c` | The vehicles: the wheels' rays, suspension, tyres, drive and brakes |
+| `p3dsr_mesh.c` | Triangle meshes and their bounding volume hierarchy (`p3dsr_internal.h` is private to the engine) |
 | `demo/main.c` | The Windows demo in the pictures, drawn with R3D |
-| `tests/test_f3d.c` | The tests, run by `ctest` |
+| `tests/test_p3dsr.c` | The tests, run by `ctest` |
 
 ## Simulating
 
 ```c
-f3_world_def wd = f3_world_def_default();          /* gravity -9.81 Y, 2 substeps, 8 + 3 iterations */
-f3_world *world = f3_world_create(&wd);
+p3_world_def wd = p3_world_def_default();          /* gravity -9.81 Y, 2 substeps, 8 + 3 iterations */
+p3_world *world = p3_world_create(&wd);
 
-f3_body_def bd = f3_body_def_default();            /* dynamic, density 1000, friction 0.6 */
-bd.type = F3_STATIC;
-bd.shape = f3_box(f3_v3(20, 0.5f, 20));            /* half extents */
-bd.position = f3_v3(0, -0.5f, 0);
-f3_world_create_body(world, &bd);
+p3_body_def bd = p3_body_def_default();            /* dynamic, density 1000, friction 0.6 */
+bd.type = P3_STATIC;
+bd.shape = p3_box(p3_v3(20, 0.5f, 20));            /* half extents */
+bd.position = p3_v3(0, -0.5f, 0);
+p3_world_create_body(world, &bd);
 
-bd.type = F3_DYNAMIC;
-bd.shape = f3_capsule(0.3f, 0.5f);                 /* radius, half the length of the core */
-bd.position = f3_v3(0, 5, 0);
-bd.orientation = f3_q_axis_angle(f3_v3(0, 0, 1), 1.0f);
-f3_body *body = f3_world_create_body(world, &bd);
+bd.type = P3_DYNAMIC;
+bd.shape = p3_capsule(0.3f, 0.5f);                 /* radius, half the length of the core */
+bd.position = p3_v3(0, 5, 0);
+bd.orientation = p3_q_axis_angle(p3_v3(0, 0, 1), 1.0f);
+p3_body *body = p3_world_create_body(world, &bd);
 
 /* each frame, in fixed steps */
-f3_world_step(world, 1.0f / 60.0f);
+p3_world_step(world, 1.0f / 60.0f);
 draw_capsule(body->position, body->orientation);
 ```
 
 Units are metres, kilograms and seconds, Y is up, and the world is right-handed. A body's fields can be read at
-any time; change them through `f3_body_set_transform`, `f3_body_set_velocity`, `f3_body_apply_force` and
-`f3_body_apply_impulse`, which also wake it up.
+any time; change them through `p3_body_set_transform`, `p3_body_set_velocity`, `p3_body_apply_force` and
+`p3_body_apply_impulse`, which also wake it up.
 
 ## Shapes and bodies
 
 | Shape | Made with | Notes |
 |---|---|---|
-| Sphere | `f3_sphere(radius)` | |
-| Capsule | `f3_capsule(radius, half_height)` | The core segment runs along local Y, the caps add the radius at each end |
-| Box | `f3_box(half_extents)` | |
-| Mesh | `f3_mesh_shape(mesh)` | Static or kinematic bodies only; the mesh is shared and must outlive them |
+| Sphere | `p3_sphere(radius)` | |
+| Capsule | `p3_capsule(radius, half_height)` | The core segment runs along local Y, the caps add the radius at each end |
+| Box | `p3_box(half_extents)` | |
+| Mesh | `p3_mesh_shape(mesh)` | Static or kinematic bodies only; the mesh is shared and must outlive them |
 
 | Body type | Moves | Pushed by contacts |
 |---|---|---|
-| `F3_STATIC` | Never | No |
-| `F3_KINEMATIC` | By its velocity, which you set | No: it pushes dynamic bodies and carries them on top by friction |
-| `F3_DYNAMIC` | By gravity, forces and contacts | Yes |
+| `P3_STATIC` | Never | No |
+| `P3_KINEMATIC` | By its velocity, which you set | No: it pushes dynamic bodies and carries them on top by friction |
+| `P3_DYNAMIC` | By gravity, forces and contacts | Yes |
 
 Mass and inertia come from the shape and `density`. Two bodies in contact use the geometric mean of their
 frictions and the larger of their restitutions and rolling resistances. Bodies are kept in an array of
@@ -121,27 +121,27 @@ frictions and the larger of their restitutions and rolling resistances. Bodies a
 
 ## Locking rotation
 
-`lock_rotation` stops a dynamic body from turning about the world axes it names (`F3_LOCK_ROTATION_X`, `_Y`,
-`_Z`, or `F3_LOCK_ROTATION` for all three). Its angular velocity keeps no component along a locked axis, and
+`lock_rotation` stops a dynamic body from turning about the world axes it names (`P3_LOCK_ROTATION_X`, `_Y`,
+`_Z`, or `P3_LOCK_ROTATION` for all three). Its angular velocity keeps no component along a locked axis, and
 contacts, forces and impulses cannot give it one; moving is not affected. About the free axes it turns with the
 moment of inertia it really has there, also when it is tilted. A character is a capsule that stays upright:
 
 ```c
-f3_body_def bd = f3_body_def_default();
-bd.shape = f3_capsule(0.4f, 0.5f);
-bd.position = f3_v3(0, 0.9f, 0);
+p3_body_def bd = p3_body_def_default();
+bd.shape = p3_capsule(0.4f, 0.5f);
+bd.position = p3_v3(0, 0.9f, 0);
 bd.friction = 0.0f;                                /* slides along walls instead of sticking to them */
-bd.lock_rotation = F3_LOCK_ROTATION;               /* or _X | _Z to let it still turn about Y */
+bd.lock_rotation = P3_LOCK_ROTATION;               /* or _X | _Z to let it still turn about Y */
 bd.can_sleep = 0;
-f3_body *player = f3_world_create_body(world, &bd);
+p3_body *player = p3_world_create_body(world, &bd);
 
 /* each step: walk where the input says, keep the fall */
-f3_vec3 v = player->linear_velocity;
+p3_vec3 v = player->linear_velocity;
 v.x = walk.x; v.z = walk.z;
-f3_body_set_velocity(player, v, f3_v3_zero());
+p3_body_set_velocity(player, v, p3_v3_zero());
 ```
 
-`f3_body_set_rotation_lock(body, 0)` frees it again, for a character that falls over when it is hit.
+`p3_body_set_rotation_lock(body, 0)` frees it again, for a character that falls over when it is hit.
 
 ## Joints
 
@@ -153,30 +153,30 @@ A joint holds two bodies together, or a body to the world. It is made from where
 and the axis are given in world space, and the joint keeps the bodies as they were at that moment.
 
 ```c
-f3_joint_def jd = f3_joint_def_default();
-jd.type = F3_JOINT_HINGE;
+p3_joint_def jd = p3_joint_def_default();
+jd.type = P3_JOINT_HINGE;
 jd.a = frame;                                      /* the parent; NULL joins b to the world */
 jd.b = door;
-jd.anchor = f3_v3(0.05f, 1.0f, 0.0f);              /* world space, at the bodies' present poses */
-jd.axis = f3_v3(0, 1, 0);
+jd.anchor = p3_v3(0.05f, 1.0f, 0.0f);              /* world space, at the bodies' present poses */
+jd.axis = p3_v3(0, 1, 0);
 jd.enable_limit = 1;
 jd.lower = 0.0f;                                   /* radians, from the pose at creation */
 jd.upper = 1.8f;
-f3_joint *hinge = f3_world_create_joint(world, &jd);
+p3_joint *hinge = p3_world_create_joint(world, &jd);
 
-float angle = f3_joint_value(hinge);               /* how far the door is open */
-f3_joint_set_motor(hinge, 1, -1.0f, 50.0f);        /* close it at 1 rad/s, with at most 50 N m */
+float angle = p3_joint_value(hinge);               /* how far the door is open */
+p3_joint_set_motor(hinge, 1, -1.0f, 50.0f);        /* close it at 1 rad/s, with at most 50 N m */
 ```
 
 | Joint | Keeps | Limits, motor | Example |
 |---|---|---|---|
-| `F3_JOINT_BALL` | The anchor a single point on both bodies; turning is free | Friction: `enable_motor`, up to `max_motor_force` N m | Chain links, shoulders |
-| `F3_JOINT_HINGE` | The anchor, and turning only about `axis` | Angle in radians; motor in rad/s and N m | Doors, wheels, elbows |
-| `F3_JOINT_SLIDER` | No turning, moving only along `axis` | Travel in metres; motor in m/s and N | Pistons, drawers, lifts |
-| `F3_JOINT_FIXED` | Everything: the two move as one | | Welding bodies into one shape |
-| `F3_JOINT_DISTANCE` | `anchor` (on a) and `anchor_b` (on b) at `length` apart | A rope between `lower` and `upper`; `spring_hz` and `spring_damping` for a spring | Rods, ropes, suspension |
+| `P3_JOINT_BALL` | The anchor a single point on both bodies; turning is free | Friction: `enable_motor`, up to `max_motor_force` N m | Chain links, shoulders |
+| `P3_JOINT_HINGE` | The anchor, and turning only about `axis` | Angle in radians; motor in rad/s and N m | Doors, wheels, elbows |
+| `P3_JOINT_SLIDER` | No turning, moving only along `axis` | Travel in metres; motor in m/s and N | Pistons, drawers, lifts |
+| `P3_JOINT_FIXED` | Everything: the two move as one | | Welding bodies into one shape |
+| `P3_JOINT_DISTANCE` | `anchor` (on a) and `anchor_b` (on b) at `length` apart | A rope between `lower` and `upper`; `spring_hz` and `spring_damping` for a spring | Rods, ropes, suspension |
 
-`a` is the parent and `b` the child: `f3_joint_value` (the hinge angle, the slider's travel or the distance), the
+`a` is the parent and `b` the child: `p3_joint_value` (the hinge angle, the slider's travel or the distance), the
 motor speed and the `force` and `torque` the joint put on its body in the last substep are all b's, relative to a.
 A hinge's limits are angles within -π..π. A motor with speed 0 and a small `max_motor_force` is friction in the
 joint. A spring's `spring_hz` is its frequency with the mass it moves, so a body hanging from one bounces at that
@@ -203,12 +203,12 @@ the tyre grips the ground. The ground can be anything: a mesh, a box, a kinemati
 which gets the opposite push.
 
 ```c
-f3_vehicle_def vd = f3_vehicle_def_default();      /* chassis-local up +Y, forward +Z (axles along +X) */
+p3_vehicle_def vd = p3_vehicle_def_default();      /* chassis-local up +Y, forward +Z (axles along +X) */
 vd.chassis = chassis;                              /* a dynamic body, here a 1000 kg box */
 vd.wheel_count = 4;
 for (int i = 0; i < 4; i++)                        /* where each suspension is mounted, chassis-local */
-    vd.wheels[i].position = f3_v3(i & 1 ? -0.8f : 0.8f, -0.2f, i < 2 ? 1.4f : -1.4f);
-f3_vehicle *car = f3_world_create_vehicle(world, &vd);
+    vd.wheels[i].position = p3_v3(i & 1 ? -0.8f : 0.8f, -0.2f, i < 2 ? 1.4f : -1.4f);
+p3_vehicle *car = p3_world_create_vehicle(world, &vd);
 
 /* before each step, from the input */
 car->wheels[0].steering = car->wheels[1].steering = 0.4f * steer;  /* radians, positive turns left */
@@ -216,11 +216,11 @@ car->wheels[2].drive_torque = car->wheels[3].drive_torque = 800.0f * throttle;  
 for (int i = 0; i < 4; i++) car->wheels[i].brake_torque = 3000.0f * brake;     /* the most the brake holds */
 
 /* drawing a wheel modelled around its centre in chassis-local axes: steered and turned as it rolls */
-f3_vehicle_wheel_transform(car, i, &position, &orientation);
-float kmh = f3_vehicle_speed(car) * 3.6f;
+p3_vehicle_wheel_transform(car, i, &position, &orientation);
+float kmh = p3_vehicle_speed(car) * 3.6f;
 ```
 
-| `f3_wheel_def` | Default | |
+| `p3_wheel_def` | Default | |
 |---|---|---|
 | `position` | | Chassis-local: the top of the wheel centre's travel |
 | `radius`, `rest_length` | 0.4, 0.3 | The wheel, and how far its centre hangs below `position` with nothing under it |
@@ -252,14 +252,14 @@ cornering too fast slides.
 
 ```c
 /* straight out of an R3D mesh: positions every sizeof(r3_vertex) bytes, 16-bit indices */
-f3_mesh *mesh = f3_mesh_create(&vertices[0].position.x, sizeof(r3_vertex), vertex_count,
+p3_mesh *mesh = p3_mesh_create(&vertices[0].position.x, sizeof(r3_vertex), vertex_count,
                                indices, 2, triangle_count);
-f3_body_def bd = f3_body_def_default();
-bd.type = F3_STATIC;
-bd.shape = f3_mesh_shape(mesh);
-f3_world_create_body(world, &bd);
+p3_body_def bd = p3_body_def_default();
+bd.type = P3_STATIC;
+bd.shape = p3_mesh_shape(mesh);
+p3_world_create_body(world, &bd);
 /* ... */
-f3_mesh_destroy(mesh);                              /* after the bodies that use it */
+p3_mesh_destroy(mesh);                              /* after the bodies that use it */
 ```
 
 The triangles are copied and sorted into a bounding volume hierarchy (median splits, up to 4 triangles a leaf).
@@ -283,7 +283,7 @@ found on both sides of an edge) are kept once.
   one substep. Such a speculative contact lets the bodies close the gap and no more, so a ball at 150 m/s stops on
   a 10 cm thick box.
 
-`f3_world_manifolds` gives the contacts of the last step: the bodies, the normal (from the first body to the
+`p3_world_manifolds` gives the contacts of the last step: the bodies, the normal (from the first body to the
 second), the points, their depth and the impulses the solver found.
 
 ## The solver
@@ -294,9 +294,9 @@ passes, with the push-out bias), moves the bodies, and runs `relax_iterations` m
 bias pushes overlapping bodies apart; the relax passes take that speed back out again, so a stack does not jitter
 from its own corrections. Bounces happen above `restitution_threshold` (1 m/s) only.
 
-| `f3_world_def` | Default | |
+| `p3_world_def` | Default | |
 |---|---|---|
-| `substeps` | 2 | Steps of `dt / substeps` per `f3_world_step` |
+| `substeps` | 2 | Steps of `dt / substeps` per `p3_world_step` |
 | `velocity_iterations`, `relax_iterations` | 8, 3 | Solver passes per substep |
 | `joint_iterations` | 4 | Position passes per substep that take the joints' errors out |
 | `max_bodies`, `max_joints`, `max_vehicles` | 1024, 1024, 16 | Made with the world; their addresses stay the same |
@@ -314,17 +314,17 @@ a body (and its island) awake.
 ## Ray casts
 
 ```c
-f3_raycast_hit hit;
-if (f3_world_raycast(world, eye, direction, 100.0f, NULL, &hit))
+p3_raycast_hit hit;
+if (p3_world_raycast(world, eye, direction, 100.0f, NULL, &hit))
     pick(hit.body, hit.point, hit.normal, hit.distance);   /* hit.triangle for a mesh */
 ```
 
 Rays test the bodies' bounds first, then the shape: spheres, capsules (cylinder and caps) and boxes exactly,
-meshes through their hierarchy. `f3_body_raycast` tests a single body. The demo picks bodies up this way.
+meshes through their hierarchy. `p3_body_raycast` tests a single body. The demo picks bodies up this way.
 
 ## Demo
 
-`f3d_demo` is a Win32 program drawn with R3D: a 64 x 64 terrain mesh with hills, walls, a ramp, steps, a pyramid,
+`p3dsr_demo` is a Win32 program drawn with R3D: a 64 x 64 terrain mesh with hills, walls, a ramp, steps, a pyramid,
 a tower of planks, capsules and a kinematic paddle sweeping through the middle, and joints: a wrecking ball on a
 chain beside the pyramid (drag it back and let go), a bridge of planks on hinges and a windmill whose two welded
 blades a hinge motor turns. A car with a cabin welded on stands in front of the ramp: it has four-wheel drive,
@@ -351,8 +351,8 @@ tour has got to; T plays it again.
 | C / J / Z / H | Contact points / joint anchors / sleeping bodies darker / shadows |
 | F1, Esc | Panel, quit |
 
-`f3d_demo --capture` steps the scene without a window and writes the physics timings to `capture.txt`;
-`f3d_demo --readme` renders the pictures above. `f3d_demo --frames [--fps N]` plays the tour without a window and
+`p3dsr_demo --capture` steps the scene without a window and writes the physics timings to `capture.txt`;
+`p3dsr_demo --readme` renders the pictures above. `p3dsr_demo --frames [--fps N]` plays the tour without a window and
 saves it frame by frame, N a second (60 unless given), at 1280 x 720 to `framesrame_<n>.bmp` next to the exe.
 A video made from them is smooth however fast the computer is, for example with
 `ffmpeg -framerate 60 -i frames/frame_%05d.bmp -pix_fmt yuv420p tour.mp4`. `--small` makes them 480 x 270.
@@ -396,10 +396,10 @@ they go through walls and miss a kerb until it is under them; keep the chassis' 
 
 ## License and credit
 
-F3D is free to use in any project, commercial or not, under the [BSD 2-Clause License](LICENSE). The one thing it
-asks in return is credit: keep the copyright notice with the source, and when you ship a program built with F3D,
+P3DSR is free to use in any project, commercial or not, under the [BSD 2-Clause License](LICENSE). The one thing it
+asks in return is credit: keep the copyright notice with the source, and when you ship a program built with P3DSR,
 include this notice in its documentation, credits or other materials that come with it:
 
 ```
-F3D physics engine - Copyright (c) 2026 PapaiArt
+P3DSR physics engine - Copyright (c) 2026 PapaiArt
 ```
