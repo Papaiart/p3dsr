@@ -1,6 +1,6 @@
 /*
  * P3DSR physics engine - shared between the engine's own source files, not part of the API.
- * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
+ * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
  */
 #ifndef P3DSR_INTERNAL_H
 #define P3DSR_INTERNAL_H

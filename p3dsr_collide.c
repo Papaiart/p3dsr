@@ -1,6 +1,6 @@
 /*
  * P3DSR physics engine - narrow phase: contact manifolds for every pair of shapes.
- * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
+ * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
  *
  * Spheres and capsules are both "round" shapes: a core segment (a single point for a sphere) with a radius. Their
  * contacts come from the closest points between the core and the other shape. Boxes and triangles are convex

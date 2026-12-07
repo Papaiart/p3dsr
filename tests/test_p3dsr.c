@@ -1,6 +1,6 @@
 /*
  * P3DSR tests: resting contacts, stacking, rolling and sliding against analytic results, restitution, momentum,
- * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
+ * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
  * meshes, tunnelling, ray casts, sleeping, kinematic bodies, determinism, rotation locks, joints and vehicles.
  */
 #include "p3dsr.h"

@@ -1,6 +1,6 @@
 /*
  * P3DSR physics engine - joints: ball, hinge, slider, fixed and distance, with limits, motors and springs.
- * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
+ * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
  *
  * A joint is a set of velocity constraints solved by sequential impulses next to the contacts, with the impulses
  * kept from step to step (warm starting). Unlike contacts they get no Baumgarte bias: once the bodies have moved,

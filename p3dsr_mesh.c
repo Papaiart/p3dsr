@@ -1,6 +1,6 @@
 /*
  * P3DSR physics engine - triangle meshes and their bounding volume hierarchy.
- * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
+ * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
  */
 #include "p3dsr_internal.h"
 

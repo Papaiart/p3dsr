@@ -1,6 +1,6 @@
 /*
  * P3DSR physics engine - vehicles: ray cast wheels with suspension, tyre grip, drive, brakes and steering.
- * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
+ * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
  *
  * Each substep a wheel casts a ray down from its mount. Where it finds ground there are three velocity rows between
  * the chassis and the ground at the contact point, solved by sequential impulses next to the contacts and joints:

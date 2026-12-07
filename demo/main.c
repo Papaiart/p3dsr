@@ -1,6 +1,6 @@
 /*
  * P3DSR demo - the physics engine in a Win32 window, drawn by the R3DSR software renderer.
- * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
+ * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
  *
  *   - a terrain triangle mesh (the same vertices go to R3DSR for drawing and to P3DSR as a collision mesh)
  *   - spheres, boxes and capsules; a box pyramid, a tower, a ramp, steps and walls

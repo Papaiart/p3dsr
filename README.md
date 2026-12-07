@@ -394,12 +394,19 @@ pairs of bodies (no motors on a ball joint, no cone or twist limits), and nothin
 beyond the speculative margin. A vehicle's wheels are rays: they touch the ground under their centres only, so
 they go through walls and miss a kerb until it is under them; keep the chassis' shape around them.
 
-## License and credit
+## License
 
-P3DSR is free to use in any project, commercial or not, under the [BSD 2-Clause License](LICENSE). The one thing it
-asks in return is credit: keep the copyright notice with the source, and when you ship a program built with P3DSR,
-include this notice in its documentation, credits or other materials that come with it:
+P3DSR is free for noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE): personal projects,
+study, research, hobby and amateur work, and use by charities, schools, public research and government
+institutions. Any commercial use, such as a game or app that is sold or earns money, the firmware of a device that
+is sold, or paid work for a client, needs a commercial license: see [COMMERCIAL.md](COMMERCIAL.md).
+
+With every copy you pass on, keep the copyright notice in the sources, and include the license (or its URL) and
+this line:
 
 ```
-P3DSR physics engine - Copyright (c) 2026 PapaiArt
+Required Notice: Copyright (c) 2026 PapaiArt (https://github.com/Papaiart)
 ```
+
+Earlier versions were released under the BSD 2-Clause License: everything up to and including commit `8704b4b`.
+Copies received under that license keep it; everything after that commit is under the terms above.

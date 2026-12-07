@@ -1,6 +1,6 @@
 /*
  * P3DSR - a small rigid body physics engine in C99.
- * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
+ * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
  *
  *   - shapes: sphere, capsule, box (oriented) and triangle mesh (static or kinematic, with a BVH)
  *   - collision: every pair of sphere / capsule / box, and each of them against a mesh; contact manifolds of up

@@ -1,6 +1,6 @@
 /*
  * P3DSR physics engine - vector, quaternion and 3x3 matrix helpers.
- * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: BSD-2-Clause (see LICENSE)
+ * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
  * Everything is static inline so the header can be included anywhere without a library.
  * Conventions: right-handed, Y up, column vectors, quaternions (x, y, z, w) with w the scalar part.
  */
