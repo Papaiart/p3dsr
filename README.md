@@ -191,7 +191,7 @@ warm started from the last step; the anchor point, the turning of a fixed joint 
 alignment rows are each solved as one 3 x 3 or 2 x 2 block. Unlike contacts they get no Baumgarte bias: after the
 bodies have moved, `joint_iterations` passes of non-linear Gauss-Seidel move and turn the bodies to take out what
 is left of each error, without touching their velocities. A joint therefore never turns its error into speed,
-and a 2800 kg ball swinging on a chain of 9 kg links (300 : 1) only opens its joints by up to 2 cm instead of
+and a 2800 kg ball swinging on a chain of 9 kg links (300 : 1) only opens its joints by about 4 cm instead of
 throwing the chain around. Limits are speculative, like contacts: a joint may reach its limit in a substep and no further.
 
 ## Vehicles
@@ -362,13 +362,15 @@ A video made from them is smooth however fast the computer is, for example with
 
 ## Tests
 
-`ctest` runs one program of 39 tests. Where physics has a formula, the engine is held to it: a sphere rolls
+`ctest` runs one program of 44 tests. Where physics has a formula, the engine is held to it: a sphere rolls
 down a mesh ramp at 5/7 g sin θ, a box slides at g (sin θ - μ cos θ) and stays put when μ > tan θ, a ball bounces
 back to e² of its height, equal masses swap velocities in an elastic collision with the momentum kept, rolling
 resistance stops a ball where it should. The others check resting heights on boxes and across the seams of a
 mesh, a stack of 8 boxes that stands and sleeps, capsules across capsules and on boxes, a tilted box landing on a
 face, 60 mixed bodies on a terrain mesh, bodies at 150 m/s against a thin box and a mesh, ray casts on every
-shape, sleeping and waking, a kinematic platform, that two runs of the same scene give the same bits, and that a
+shape, that rays and contacts number a mesh's triangles as its index array does, a body over more than 4096
+triangles, sleeping and waking (also when a static shelf is moved away), that destroying a body keeps the other
+bodies' contacts, a kinematic platform, that two runs of the same scene give the same bits, and that a
 locked body does not turn: a capsule character stays upright against a wall and a push, a sphere that cannot roll
 slides down a ramp at g (sin θ - μ cos θ), and a tilted body turns about its one free axis with the moment it has there.
 
@@ -379,7 +381,7 @@ torque and force it reports are the lever's moment and weight, a box on a slopin
 on a spring bounces at the spring's frequency about a sag of g / (2π f)², and ball joint friction slows a spinning
 ball by torque / I. The others check hinge and slider limits and motors, a chain of 12 links swinging onto the
 ground and falling asleep, two boxes welded into an L that land as one, a rope that is slack and then taut and a
-rod that keeps its length, that bodies on a joint do not collide unless asked to, and that a chain sleeps and
+rod that keeps its length, limits given the wrong way round, that bodies on a joint do not collide unless asked to, and that a chain sleeps and
 wakes as one island and loses only the joints of a link that is destroyed.
 
 So are the vehicles: a 1000 kg car bounces on its four springs at 2π √(m / 4k) and settles at its sag with the

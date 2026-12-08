@@ -539,6 +539,135 @@ static void test_destroy_wakes(void)
     p3_world_destroy(w);
 }
 
+/* the triangle a point of plane_mesh(cells, size, 0) lies in, numbered as plane_mesh numbers them */
+static int plane_triangle(int cells, float size, float x, float z)
+{
+    float u = (x / size + 0.5f) * (float)cells, v = (z / size + 0.5f) * (float)cells;
+    int cx = (int)u, cz = (int)v;
+    return 2 * (cz * cells + cx) + (u - (float)cx + v - (float)cz >= 1.0f ? 1 : 0);
+}
+
+static void test_mesh_numbering(void)
+{
+    /* rays and contacts name a triangle by its place in the caller's index array, not the BVH's order */
+    p3_mesh *mesh = plane_mesh(8, 8.0f, 0.0f);
+    p3_world *w = new_world();
+    p3_body_def bd = p3_body_def_default();
+    bd.type = P3_STATIC;
+    bd.shape = p3_mesh_shape(mesh);
+    p3_world_create_body(w, &bd);
+    static const float spots[][2] = { { 0.3f, 0.2f }, { -3.1f, 2.7f }, { 2.9f, -3.6f }, { -0.6f, -0.9f }, { 3.7f, 3.8f } };
+    int wrong = 0;
+    for (int i = 0; i < 5; i++) {
+        p3_raycast_hit hit;
+        int ok = p3_world_raycast(w, p3_v3(spots[i][0], 2.0f, spots[i][1]), p3_v3(0.0f, -1.0f, 0.0f), 10.0f, NULL, &hit);
+        if (!ok || hit.triangle != plane_triangle(8, 8.0f, spots[i][0], spots[i][1])) wrong++;
+    }
+    CHECK(wrong == 0, "%d of 5 rays reported another triangle than the one they hit", wrong);
+    p3_body *ball = add(w, P3_DYNAMIC, p3_sphere(0.2f), p3_v3(0.3f, 0.2f, 0.2f), p3_q_identity());
+    run(w, 0.5f);
+    int count, found = 0;
+    const p3_manifold *m = p3_world_manifolds(w, &count);
+    for (int i = 0; i < count; i++)
+        if ((m[i].a == ball || m[i].b == ball) && m[i].sub == plane_triangle(8, 8.0f, 0.3f, 0.2f)) found = 1;
+    CHECK(found, "the sphere's contact should name the triangle under it (%d)", plane_triangle(8, 8.0f, 0.3f, 0.2f));
+    p3_world_destroy(w);
+    p3_mesh_destroy(mesh);
+
+    /* a 32-bit index of 2^31 or more is past the last vertex: it becomes vertex 0 instead of reading out of bounds */
+    static const float square[] = { 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1 };
+    static const uint32_t indices[] = { 0, 2, 1, 0x80000000u, 3, 2 };
+    mesh = p3_mesh_create(square, 0, 4, indices, 4, 2);
+    CHECK(mesh != NULL, "a mesh with a huge index should still be made");
+    if (mesh) {
+        w = new_world();
+        bd.shape = p3_mesh_shape(mesh);
+        p3_world_create_body(w, &bd);
+        p3_raycast_hit hit;
+        int ok = p3_world_raycast(w, p3_v3(0.6f, 1.0f, 0.2f), p3_v3(0.0f, -1.0f, 0.0f), 10.0f, NULL, &hit);
+        CHECK(ok && hit.triangle == 0, "ray onto the square: hit %d, triangle %d", ok, ok ? hit.triangle : -1);
+        p3_world_destroy(w);
+        p3_mesh_destroy(mesh);
+    }
+}
+
+static void test_many_triangles(void)
+{
+    /* a body whose bounds take in more than 4096 triangles of a fine mesh still finds the one under it */
+    p3_mesh *mesh = plane_mesh(48, 1.6f, 0.0f);
+    CHECK(p3_mesh_triangle_count(mesh) > 4096, "the mesh should have more than 4096 triangles");
+    p3_world *w = new_world();
+    p3_body_def bd = p3_body_def_default();
+    bd.type = P3_STATIC;
+    bd.shape = p3_mesh_shape(mesh);
+    p3_world_create_body(w, &bd);
+    p3_body *ball = add(w, P3_DYNAMIC, p3_sphere(0.75f), p3_v3(0.013f, 0.8f, 0.021f), p3_q_identity());
+    run(w, 1.0f);
+    CHECK(fabsf(ball->position.y - 0.75f) < 0.01f, "the sphere should rest on the fine mesh: y %.4f", ball->position.y);
+    p3_world_destroy(w);
+    p3_mesh_destroy(mesh);
+}
+
+static void test_destroy_keeps_contacts(void)
+{
+    p3_world *w = new_world();
+    ground(w);
+    p3_body *a = add(w, P3_DYNAMIC, p3_box(p3_v3(0.5f, 0.5f, 0.5f)), p3_v3(-2.0f, 0.5f, 0.0f), p3_q_identity());
+    p3_body *b = add(w, P3_DYNAMIC, p3_box(p3_v3(0.5f, 0.5f, 0.5f)), p3_v3(2.0f, 0.5f, 0.0f), p3_q_identity());
+    run(w, 0.2f);
+    int before, after, with_b = 0;
+    const p3_manifold *m = p3_world_manifolds(w, &before);
+    for (int i = 0; i < before; i++) with_b += m[i].a == b || m[i].b == b;
+    p3_world_destroy_body(w, b);
+    m = p3_world_manifolds(w, &after);
+    int stale = 0, with_a = 0;
+    for (int i = 0; i < after; i++) {
+        stale += m[i].a == b || m[i].b == b;
+        with_a += m[i].a == a || m[i].b == a;
+    }
+    CHECK(with_b > 0 && after == before - with_b && stale == 0 && with_a > 0,
+          "destroying a body should drop its %d contacts and keep the other %d (now %d, %d stale)", with_b,
+          before - with_b, after, stale);
+    p3_world_destroy(w);
+}
+
+static void test_moved_static_wakes(void)
+{
+    p3_world *w = new_world();
+    ground(w);
+    p3_body *shelf = add(w, P3_STATIC, p3_box(p3_v3(1.0f, 0.1f, 1.0f)), p3_v3(0.0f, 1.0f, 0.0f), p3_q_identity());
+    p3_body *ball = add(w, P3_DYNAMIC, p3_sphere(0.3f), p3_v3(0.0f, 1.4f, 0.0f), p3_q_identity());
+    p3_body *box = add(w, P3_DYNAMIC, p3_box(p3_v3(0.3f, 0.3f, 0.3f)), p3_v3(6.0f, 0.3f, 0.0f), p3_q_identity());
+    run(w, 3.0f);
+    CHECK(!ball->awake && !box->awake, "both should sleep");
+    p3_body_set_transform(shelf, p3_v3(0.0f, 1.0f, 10.0f), p3_q_identity());
+    run(w, 2.0f);
+    CHECK(fabsf(ball->position.y - 0.3f) < 0.02f, "the sphere should fall once the shelf is moved away: y %.3f",
+          ball->position.y);
+    /* moved onto a sleeping box: the box wakes and is pushed out */
+    p3_body_set_transform(shelf, p3_v3(6.0f, 0.5f, 0.0f), p3_q_identity());
+    run(w, 0.1f);
+    CHECK(box->awake, "a static body moved into a sleeping one should wake it");
+    p3_world_destroy(w);
+}
+
+static void test_reversed_limits(void)
+{
+    p3_world *w = new_world();
+    p3_body *door = add(w, P3_DYNAMIC, p3_box(p3_v3(0.5f, 1.0f, 0.05f)), p3_v3(0.5f, 1.0f, 0.0f), p3_q_identity());
+    p3_joint_def jd = p3_joint_def_default();
+    jd.type = P3_JOINT_HINGE;
+    jd.b = door;
+    jd.anchor = p3_v3(0.0f, 1.0f, 0.0f);
+    jd.axis = p3_v3(0.0f, 1.0f, 0.0f);
+    jd.enable_limit = 1;
+    jd.lower = 1.0f;
+    jd.upper = -1.0f;
+    p3_joint *j = p3_world_create_joint(w, &jd);
+    CHECK(j && j->lower == -1.0f && j->upper == 1.0f, "limits given the wrong way round should be swapped, as by p3_joint_set_limit");
+    p3_world_destroy(w);
+}
+
 /* a capsule character: X and Z locked, walked into the corner of a box and pushed at the head, stays upright */
 static void test_upright_capsule(void)
 {
@@ -1333,9 +1462,13 @@ int main(void)
         { "60 mixed bodies on a terrain mesh", test_mixed_on_terrain },
         { "fast bodies do not tunnel", test_no_tunnelling },
         { "ray casts", test_raycast },
+        { "mesh triangles numbered as given", test_mesh_numbering },
+        { "a body over more than 4096 triangles", test_many_triangles },
         { "kinematic platform", test_kinematic_platform },
         { "determinism", test_determinism },
         { "destroying a support wakes what rests on it", test_destroy_wakes },
+        { "destroying a body keeps the others' contacts", test_destroy_keeps_contacts },
+        { "moving a static body wakes its neighbours", test_moved_static_wakes },
         { "capsule character with locked tilt", test_upright_capsule },
         { "sphere with locked rotation slides", test_locked_sphere_slides },
         { "one free axis on a tilted body", test_locked_tilted_inertia },
@@ -1343,6 +1476,7 @@ int main(void)
         { "chain of 12 links onto the ground", test_chain },
         { "door on a hinge", test_hinge_door },
         { "hinge motor torque and limits", test_hinge_motor_and_limits },
+        { "limits given the wrong way round", test_reversed_limits },
         { "fixed joint: welded L lands as one", test_fixed },
         { "slider at g sin, limit and motor", test_slider },
         { "spring frequency and sag", test_spring },

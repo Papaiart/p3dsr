@@ -10,6 +10,7 @@
 #include "p3dsr_internal.h"
 
 #include <float.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define MAX_CLIP 16
@@ -673,8 +674,8 @@ static void drop_duplicates(p3_manifold_list *out, int first)
     if (m->count == 0) out->count--;
 }
 
-static void collide_with_mesh(const p3_body *a, const p3_body *b, float margin, p3_manifold_list *out, int *scratch,
-                              int scratch_capacity)
+static void collide_with_mesh(const p3_body *a, const p3_body *b, float margin, p3_manifold_list *out, int **scratch,
+                              int *scratch_capacity)
 {
     const p3_mesh *mesh = b->shape.mesh;
     /* a's bounds in the mesh's frame */
@@ -686,8 +687,17 @@ static void collide_with_mesh(const p3_body *a, const p3_body *b, float margin, 
         if (i == 0) qmin = qmax = l;
         else { qmin = p3_min(qmin, l); qmax = p3_max(qmax, l); }
     }
-    int found = p3__mesh_query(mesh, qmin, qmax, scratch, scratch_capacity);
-    if (found > scratch_capacity) found = scratch_capacity;
+    int found = p3__mesh_query(mesh, qmin, qmax, *scratch, *scratch_capacity);
+    if (found > *scratch_capacity) {
+        /* more triangles than ever before: grow the list and ask again; out of memory, use the ones that fit */
+        int *grown = (int *)realloc(*scratch, sizeof *grown * (size_t)found);
+        if (grown) {
+            *scratch = grown;
+            *scratch_capacity = found;
+            found = p3__mesh_query(mesh, qmin, qmax, *scratch, *scratch_capacity);
+        }
+        if (found > *scratch_capacity) found = *scratch_capacity;
+    }
 
     hull ha;
     p3_vec3 p0 = a->position, p1 = a->position;
@@ -698,7 +708,7 @@ static void collide_with_mesh(const p3_body *a, const p3_body *b, float margin, 
 
     int first = out->count;
     for (int k = 0; k < found; k++) {
-        int tri = scratch[k];
+        int tri = (*scratch)[k], number = mesh->source[tri];
         const int *idx = &mesh->triangles[tri * 3];
         p3_vec3 v0 = p3_add(b->position, p3_rotate(b->orientation, mesh->vertices[idx[0]]));
         p3_vec3 v1 = p3_add(b->position, p3_rotate(b->orientation, mesh->vertices[idx[1]]));
@@ -709,7 +719,7 @@ static void collide_with_mesh(const p3_body *a, const p3_body *b, float margin, 
             if (p3_dot(p3_sub(a->position, v0), tn) < 0.0f) continue; /* behind the triangle */
             hull ht;
             triangle_hull(&ht, v0, v1, v2, tn);
-            collide_hulls(a, b, tri, &ha, &ht, margin, out);
+            collide_hulls(a, b, number, &ha, &ht, margin, out);
             /* never push the box through the back of the triangle */
             if (out->count > before && p3_dot(out->items[out->count - 1].normal, tn) > 0.0f) out->count--;
         } else {
@@ -717,7 +727,7 @@ static void collide_with_mesh(const p3_body *a, const p3_body *b, float margin, 
             memset(&x, 0, sizeof x);
             x.kind = 1;
             x.a = v0; x.b = v1; x.c = v2;
-            collide_round_convex(a, b, tri, &x, p0, p1, r, b->position, b->orientation, tn, margin, out);
+            collide_round_convex(a, b, number, &x, p0, p1, r, b->position, b->orientation, tn, margin, out);
         }
         if (out->count > before && before > first) drop_duplicates(out, first);
     }
@@ -727,8 +737,8 @@ static void collide_with_mesh(const p3_body *a, const p3_body *b, float margin, 
 /* dispatch                                                                                                     */
 /* ------------------------------------------------------------------------------------------------------------ */
 
-void p3__collide(const p3_body *a, const p3_body *b, float margin, p3_manifold_list *out, int *scratch,
-                 int scratch_capacity)
+void p3__collide(const p3_body *a, const p3_body *b, float margin, p3_manifold_list *out, int **scratch,
+                 int *scratch_capacity)
 {
     p3_shape_type ta = a->shape.type, tb = b->shape.type;
     if (tb == P3_SHAPE_MESH) {

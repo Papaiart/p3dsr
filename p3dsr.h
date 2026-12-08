@@ -43,7 +43,8 @@ typedef struct p3_mesh p3_mesh;
  * Copies the triangles and builds a bounding volume hierarchy over them. positions: 3 floats per vertex, stride
  * bytes apart (0 = tightly packed), so an r3_vertex array can be passed as it is. index_size: 2 (uint16_t) or 4
  * (uint32_t). Front faces are counter-clockwise; a mesh only collides from its front side, so other shapes cannot
- * get stuck inside it from behind. Returns NULL when out of memory.
+ * get stuck inside it from behind. An index past the last vertex is taken as vertex 0. Contacts and ray hits
+ * number the triangles as the indices do, the first triangle 0. Returns NULL when out of memory.
  */
 p3_mesh *p3_mesh_create(const float *positions, int stride, int vertex_count, const void *indices, int index_size,
                         int triangle_count);
@@ -128,6 +129,8 @@ typedef struct p3_body {
     int index, in_use, island;
     int joint_list;             /* the first of its joints, -1 for none */
     float speculative;          /* how far it can move in one substep: contacts are looked for that far out */
+    int moved;                  /* static or kinematic, moved by p3_body_set_transform since the last step */
+    p3_vec3 moved_min, moved_max; /* the bounds it covered, where it was and where it is */
 } p3_body;
 
 void p3_body_wake(p3_body *body);
@@ -154,7 +157,7 @@ typedef struct {
 
 typedef struct {
     p3_body *a, *b;
-    int sub;                   /* the triangle for a mesh, otherwise 0 */
+    int sub;                   /* a mesh's triangle, numbered as in p3_mesh_create's indices; otherwise 0 */
     p3_vec3 normal;            /* from a to b */
     p3_vec3 tangent[2];
     float friction, restitution;
@@ -184,8 +187,8 @@ typedef enum {
  *             max_motor_force N
  *   distance: a rigid rod of length; with spring_hz > 0 a spring towards length instead; with enable_limit and no
  *             spring a rope, free between lower and upper (a spring can have limits too)
- *   ball:     enable_motor makes friction: it resists turning in any direction with up to max_motor_force N m
- *             (motor_speed is not used)
+ *   ball:     no limits (enable_limit is ignored); enable_motor makes friction: it resists turning in any
+ *             direction with up to max_motor_force N m (motor_speed is not used)
  * A motor with motor_speed 0 and a small max_motor_force is friction in the joint.
  */
 typedef struct {
@@ -349,7 +352,7 @@ typedef struct {
     p3_body *body;
     p3_vec3 point, normal;
     float distance;
-    int triangle;              /* mesh hits, otherwise -1 */
+    int triangle;              /* mesh hits: numbered as in p3_mesh_create's indices; otherwise -1 */
 } p3_raycast_hit;
 
 typedef struct {
@@ -366,7 +369,8 @@ void p3_world_clear(p3_world *world); /* destroys every body and joint */
 void p3_world_step(p3_world *world, float dt);
 
 /* NULL when the world has max_joints already or the definition is invalid (no dynamic body, a == b, no axis for
-   a hinge or a slider, lower > upper). Destroying a body destroys its joints. */
+   a hinge or a slider). lower and upper may come in either order, as with p3_joint_set_limit. Destroying a body
+   destroys its joints. */
 p3_joint *p3_world_create_joint(p3_world *world, const p3_joint_def *def);
 void p3_world_destroy_joint(p3_world *world, p3_joint *joint);
 
@@ -375,7 +379,8 @@ void p3_world_destroy_joint(p3_world *world, p3_joint *joint);
 p3_vehicle *p3_world_create_vehicle(p3_world *world, const p3_vehicle_def *def);
 void p3_world_destroy_vehicle(p3_world *world, p3_vehicle *vehicle);
 
-/* bodies (joints, vehicles) in creation order, with gaps where they were destroyed (NULL) */
+/* bodies (joints, vehicles) by slot, with gaps where they were destroyed (NULL); a new one takes the first free
+   slot, so the order is the creation order only while nothing has been destroyed */
 int p3_world_body_capacity(const p3_world *world);
 p3_body *p3_world_body(p3_world *world, int index);
 int p3_world_joint_capacity(const p3_world *world);
@@ -383,7 +388,8 @@ p3_joint *p3_world_joint(p3_world *world, int index);
 int p3_world_vehicle_capacity(const p3_world *world);
 p3_vehicle *p3_world_vehicle(p3_world *world, int index);
 
-/* the contacts of the last step */
+/* the contacts of the last step; none between two bodies that sleep. p3_world_destroy_body drops those of the
+   body it destroys. */
 const p3_manifold *p3_world_manifolds(const p3_world *world, int *count);
 p3_world_stats p3_world_get_stats(const p3_world *world);
 

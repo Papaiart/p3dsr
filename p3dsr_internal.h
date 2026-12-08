@@ -17,6 +17,7 @@ struct p3_mesh {
     p3_vec3 *vertices;
     int vertex_count;
     int *triangles;    /* 3 vertex indices per triangle, in BVH leaf order */
+    int *source;       /* per triangle in BVH leaf order: its number in the caller's index array */
     p3_vec3 *normals;  /* unit face normal per triangle */
     int triangle_count;
     p3_bvh_node *nodes;
@@ -39,8 +40,8 @@ p3_manifold *p3__manifold_push(p3_manifold_list *list);
 
 /* Contacts between two bodies, a->shape.type <= b->shape.type, appended to out: one manifold for two primitives,
    one per touching triangle against a mesh. Normals point from a to b. scratch holds triangle indices. */
-void p3__collide(const p3_body *a, const p3_body *b, float margin, p3_manifold_list *out, int *scratch,
-                 int scratch_capacity);
+void p3__collide(const p3_body *a, const p3_body *b, float margin, p3_manifold_list *out, int **scratch,
+                 int *scratch_capacity);
 
 /* world bounds of a body's shape */
 void p3__shape_bounds(const p3_shape *shape, p3_vec3 position, p3_quat orientation, p3_vec3 *min, p3_vec3 *max);

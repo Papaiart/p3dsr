@@ -18,12 +18,13 @@
 #define MAX_ANGULAR_SPEED 100.0f
 
 typedef struct { int a, b; } pair;
+typedef struct { float min_x; int body; } sweep_entry;
 
 struct p3_world {
     p3_world_def def;
     p3_body *bodies;
     int capacity, body_count;
-    int *order;              /* sweep and prune: body indices by aabb_min.x */
+    sweep_entry *order;      /* sweep and prune: bodies by aabb_min.x */
     pair *pairs;
     int pair_count, pair_capacity;
     p3_manifold_list manifolds, previous;
@@ -37,7 +38,8 @@ struct p3_world {
     p3_body ground;          /* what a joint with no second body is joined to: static, at the origin */
     p3_vehicle *vehicles;
     int vehicle_capacity, vehicle_count;
-    int scratch[SCRATCH_TRIANGLES];
+    int *scratch;            /* the triangles of a mesh near a body; grows when a body touches more */
+    int scratch_capacity;
     p3_world_stats stats;
 };
 
@@ -231,10 +233,20 @@ void p3_body_wake(p3_body *body)
 
 void p3_body_set_transform(p3_body *body, p3_vec3 position, p3_quat orientation)
 {
+    p3_vec3 old_min = body->aabb_min, old_max = body->aabb_max;
     body->position = position;
     body->orientation = orientation;
     update_derived(body);
     p3_body_wake(body);
+    if (body->type == P3_DYNAMIC) return;
+    /* a static or kinematic body moved by hand: the next step wakes what touched it, where it was and where it is */
+    if (!body->moved) {
+        body->moved = 1;
+        body->moved_min = old_min;
+        body->moved_max = old_max;
+    }
+    body->moved_min = p3_min(body->moved_min, body->aabb_min);
+    body->moved_max = p3_max(body->moved_max, body->aabb_max);
 }
 
 void p3_body_set_velocity(p3_body *body, p3_vec3 linear, p3_vec3 angular)
@@ -313,7 +325,9 @@ p3_world *p3_world_create(const p3_world_def *def)
     w->def = d;
     w->capacity = d.max_bodies;
     w->bodies = (p3_body *)calloc((size_t)w->capacity, sizeof *w->bodies);
-    w->order = (int *)malloc(sizeof *w->order * (size_t)w->capacity);
+    w->order = (sweep_entry *)malloc(sizeof *w->order * (size_t)w->capacity);
+    w->scratch_capacity = SCRATCH_TRIANGLES;
+    w->scratch = (int *)malloc(sizeof *w->scratch * (size_t)w->scratch_capacity);
     w->parent = (int *)malloc(sizeof *w->parent * (size_t)w->capacity);
     w->island_sleep = (float *)malloc(sizeof *w->island_sleep * (size_t)w->capacity);
     w->island_awake = (int *)malloc(sizeof *w->island_awake * (size_t)w->capacity);
@@ -321,7 +335,7 @@ p3_world *p3_world_create(const p3_world_def *def)
     w->joints = (p3_joint *)calloc((size_t)(w->joint_capacity > 0 ? w->joint_capacity : 1), sizeof *w->joints);
     w->vehicle_capacity = d.max_vehicles > 0 ? d.max_vehicles : 0;
     w->vehicles = (p3_vehicle *)calloc((size_t)(w->vehicle_capacity > 0 ? w->vehicle_capacity : 1), sizeof *w->vehicles);
-    if (!w->bodies || !w->order || !w->parent || !w->island_sleep || !w->island_awake || !w->joints || !w->vehicles) {
+    if (!w->bodies || !w->order || !w->scratch || !w->parent || !w->island_sleep || !w->island_awake || !w->joints || !w->vehicles) {
         p3_world_destroy(w);
         return NULL;
     }
@@ -337,6 +351,7 @@ void p3_world_destroy(p3_world *world)
     if (!world) return;
     free(world->bodies);
     free(world->order);
+    free(world->scratch);
     free(world->pairs);
     free(world->manifolds.items);
     free(world->previous.items);
@@ -422,7 +437,13 @@ void p3_world_destroy_body(p3_world *world, p3_body *body)
         p3_manifold *m = &world->previous.items[i];
         if (m->a == body || m->b == body) m->a = m->b = NULL;
     }
-    world->manifolds.count = 0; /* they may point at it */
+    /* the last step's contacts with it go; the others stay */
+    int kept = 0;
+    for (int i = 0; i < world->manifolds.count; i++) {
+        const p3_manifold *m = &world->manifolds.items[i];
+        if (m->a != body && m->b != body) world->manifolds.items[kept++] = *m;
+    }
+    world->manifolds.count = kept;
     body->in_use = 0;
     world->body_count--;
 }
@@ -465,7 +486,6 @@ p3_joint *p3_world_create_joint(p3_world *world, const p3_joint_def *def)
     if (!b || !b->in_use || a == b || (a && !a->in_use)) return NULL;
     if (b->type != P3_DYNAMIC && (!a || a->type != P3_DYNAMIC)) return NULL;
     if ((int)def->type < P3_JOINT_BALL || (int)def->type > P3_JOINT_DISTANCE) return NULL;
-    if (def->enable_limit && def->lower > def->upper) return NULL;
     p3_vec3 axis = def->axis;
     if (def->type == P3_JOINT_HINGE || def->type == P3_JOINT_SLIDER) {
         if (p3_len2(axis) < 1e-12f) return NULL;
@@ -489,8 +509,8 @@ p3_joint *p3_world_create_joint(p3_world *world, const p3_joint_def *def)
     j->local_axis_b = p3_unrotate(b->orientation, axis);
     j->reference = p3_q_normalize(p3_q_mul(p3_q_conj(aa->orientation), b->orientation));
     j->enable_limit = def->enable_limit;
-    j->lower = def->lower;
-    j->upper = def->upper;
+    j->lower = p3_minf(def->lower, def->upper);
+    j->upper = p3_maxf(def->lower, def->upper);
     j->enable_motor = def->enable_motor;
     j->motor_speed = def->motor_speed;
     j->max_motor_force = p3_maxf(def->max_motor_force, 0.0f);
@@ -640,12 +660,11 @@ static int moving(const p3_body *b)
     return 0;
 }
 
-static p3_body *sort_bodies; /* the comparison needs them; the step is not re-entrant per process anyway */
-
+/* each entry carries its own key, so the comparison needs no global and worlds can step on several threads */
 static int by_min_x(const void *x, const void *y)
 {
-    float a = sort_bodies[*(const int *)x].aabb_min.x, b = sort_bodies[*(const int *)y].aabb_min.x;
-    return a < b ? -1 : a > b ? 1 : *(const int *)x - *(const int *)y;
+    const sweep_entry *a = (const sweep_entry *)x, *b = (const sweep_entry *)y;
+    return a->min_x < b->min_x ? -1 : a->min_x > b->min_x ? 1 : a->body - b->body;
 }
 
 static void add_pair(p3_world *w, int a, int b)
@@ -683,18 +702,18 @@ static void find_pairs(p3_world *w, float h)
     for (int i = 0; i < w->capacity; i++) {
         p3_body *b = &w->bodies[i];
         if (!b->in_use) continue;
-        w->order[n++] = i;
+        w->order[n].min_x = b->aabb_min.x;
+        w->order[n++].body = i;
         b->speculative = speculative_distance(b, h);
         if (b->speculative > most) most = b->speculative;
     }
-    sort_bodies = w->bodies;
     qsort(w->order, (size_t)n, sizeof *w->order, by_min_x);
     w->pair_count = 0;
     for (int i = 0; i < n; i++) {
-        p3_body *a = &w->bodies[w->order[i]];
+        p3_body *a = &w->bodies[w->order[i].body];
         float reach = w->def.contact_margin + a->speculative + most;
         for (int j = i + 1; j < n; j++) {
-            p3_body *b = &w->bodies[w->order[j]];
+            p3_body *b = &w->bodies[w->order[j].body];
             if (b->aabb_min.x > a->aabb_max.x + reach) break;
             if (a->type != P3_DYNAMIC && b->type != P3_DYNAMIC) continue;
             if (!moving(a) && !moving(b)) continue;
@@ -1025,7 +1044,7 @@ static void substep(p3_world *w, float h)
         p3_body *a = &w->bodies[w->pairs[i].a], *b = &w->bodies[w->pairs[i].b];
         int first = w->manifolds.count;
         float margin = d->contact_margin + a->speculative + b->speculative;
-        p3__collide(a, b, margin, &w->manifolds, w->scratch, SCRATCH_TRIANGLES);
+        p3__collide(a, b, margin, &w->manifolds, &w->scratch, &w->scratch_capacity);
         for (int k = first; k < w->manifolds.count; k++) {
             p3_manifold *m = &w->manifolds.items[k];
             m->friction = sqrtf(p3_maxf(a->friction, 0.0f) * p3_maxf(b->friction, 0.0f));
@@ -1126,11 +1145,31 @@ static double seconds_now(void)
 #endif
 }
 
+/* bodies resting on or against a static or kinematic body that p3_body_set_transform moved */
+static void wake_around_moved(p3_world *w)
+{
+    float margin = w->def.contact_margin;
+    for (int i = 0; i < w->capacity; i++) {
+        p3_body *m = &w->bodies[i];
+        if (!m->in_use || !m->moved) continue;
+        m->moved = 0;
+        for (int j = 0; j < w->capacity; j++) {
+            p3_body *o = &w->bodies[j];
+            if (!o->in_use || o->type != P3_DYNAMIC || o->awake) continue;
+            if (o->aabb_min.x <= m->moved_max.x + margin && o->aabb_max.x + margin >= m->moved_min.x &&
+                o->aabb_min.y <= m->moved_max.y + margin && o->aabb_max.y + margin >= m->moved_min.y &&
+                o->aabb_min.z <= m->moved_max.z + margin && o->aabb_max.z + margin >= m->moved_min.z)
+                p3_body_wake(o);
+        }
+    }
+}
+
 void p3_world_step(p3_world *world, float dt)
 {
     if (dt <= 0.0f) return;
     double begin = seconds_now();
     float h = dt / (float)world->def.substeps;
+    wake_around_moved(world);
     for (int s = 0; s < world->def.substeps; s++) substep(world, h);
     for (int i = 0; i < world->capacity; i++) {
         p3_body *b = &world->bodies[i];

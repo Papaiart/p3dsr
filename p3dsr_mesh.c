@@ -32,6 +32,7 @@ static void swap_triangles(builder *b, int x, int y)
     memcpy(&m->triangles[x * 3], &m->triangles[y * 3], sizeof tmp);
     memcpy(&m->triangles[y * 3], tmp, sizeof tmp);
     p3_vec3 c = b->centroids[x]; b->centroids[x] = b->centroids[y]; b->centroids[y] = c;
+    int s = m->source[x]; m->source[x] = m->source[y]; m->source[y] = s;
 }
 
 /* fills node index with triangles first .. first + count - 1, splitting at the median of the longest axis */
@@ -90,10 +91,11 @@ p3_mesh *p3_mesh_create(const float *positions, int stride, int vertex_count, co
     m->triangle_count = triangle_count;
     m->vertices = (p3_vec3 *)malloc(sizeof *m->vertices * (size_t)vertex_count);
     m->triangles = (int *)malloc(sizeof *m->triangles * 3 * (size_t)triangle_count);
+    m->source = (int *)malloc(sizeof *m->source * (size_t)triangle_count);
     m->normals = (p3_vec3 *)malloc(sizeof *m->normals * (size_t)triangle_count);
     m->nodes = (p3_bvh_node *)malloc(sizeof *m->nodes * (size_t)(2 * triangle_count));
     p3_vec3 *centroids = (p3_vec3 *)malloc(sizeof *centroids * (size_t)triangle_count);
-    if (!m->vertices || !m->triangles || !m->normals || !m->nodes || !centroids) {
+    if (!m->vertices || !m->triangles || !m->source || !m->normals || !m->nodes || !centroids) {
         free(centroids);
         p3_mesh_destroy(m);
         return NULL;
@@ -102,10 +104,12 @@ p3_mesh *p3_mesh_create(const float *positions, int stride, int vertex_count, co
         const float *p = (const float *)((const char *)positions + (size_t)i * (size_t)stride);
         m->vertices[i] = p3_v3(p[0], p[1], p[2]);
     }
+    /* an index past the last vertex becomes vertex 0 (compared unsigned: 32-bit indices of 2^31 and more too) */
     for (int i = 0; i < triangle_count * 3; i++) {
-        int v = index_size == 2 ? ((const uint16_t *)indices)[i] : (int)((const uint32_t *)indices)[i];
-        m->triangles[i] = v < vertex_count ? v : 0;
+        uint32_t v = index_size == 2 ? ((const uint16_t *)indices)[i] : ((const uint32_t *)indices)[i];
+        m->triangles[i] = v < (uint32_t)vertex_count ? (int)v : 0;
     }
+    for (int t = 0; t < triangle_count; t++) m->source[t] = t;
     for (int t = 0; t < triangle_count; t++) {
         const int *i = &m->triangles[t * 3];
         centroids[t] = p3_scale(p3_add(m->vertices[i[0]], p3_add(m->vertices[i[1]], m->vertices[i[2]])), 1.0f / 3.0f);
@@ -133,6 +137,7 @@ void p3_mesh_destroy(p3_mesh *mesh)
     if (!mesh) return;
     free(mesh->vertices);
     free(mesh->triangles);
+    free(mesh->source);
     free(mesh->normals);
     free(mesh->nodes);
     free(mesh);
@@ -228,7 +233,7 @@ int p3__mesh_raycast(const p3_mesh *mesh, p3_vec3 origin, p3_vec3 direction, flo
     }
     if (hit < 0) return 0;
     *t_out = best;
-    *triangle = hit;
+    *triangle = mesh->source[hit];
     *normal = mesh->normals[hit];
     if (p3_dot(*normal, direction) > 0.0f) *normal = p3_neg(*normal);
     return 1;
