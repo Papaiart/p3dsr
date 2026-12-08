@@ -16,6 +16,9 @@ cast wheels. It needs only the C standard library, keeps no global state, and th
 the same way gives the same result bit for bit. It draws nothing: read each body's position and orientation and
 draw it with whatever renderer you use.
 
+The [programmer's manual](docs/manual/p3dsr_manual.pdf) (PDF, 49 pages) explains every feature, with examples that
+are compiled and run, and figures of scenes P3DSR simulated and R3DSR drew.
+
 ## Features
 
 - Shapes: **sphere**, **capsule**, **box** and **triangle mesh** (static or kinematic, with a bounding volume
