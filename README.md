@@ -52,10 +52,11 @@ ctest --test-dir build -C Release --output-on-failure
 build/Release/p3dsr_demo.exe          # Windows only, see below
 ```
 
-The demo is a Win32 program drawn with [R3DSR](https://github.com/Papaiart/r3dsr): CMake downloads it the first time
-it configures (a fixed commit, checked against its hash), so the first configure needs the internet. To build it
-from a copy of R3DSR you already have, pass `-DFETCHCONTENT_SOURCE_DIR_R3DSR=path/to/r3dsr`; to leave the demo out,
-`-DP3DSR_BUILD_DEMO=OFF`.
+The demo is a Win32 program drawn with [R3DSR](https://github.com/Papaiart/r3dsr), its panels with
+[UI3DSR](https://github.com/Papaiart/ui3dsr): CMake downloads both the first time it configures (fixed commits,
+checked against their hashes), so the first configure needs the internet. To build it from copies you already
+have, pass `-DFETCHCONTENT_SOURCE_DIR_R3DSR=path/to/r3dsr -DFETCHCONTENT_SOURCE_DIR_UI3DSR=path/to/ui3dsr`; to
+leave the demo out, `-DP3DSR_BUILD_DEMO=OFF`.
 
 As a git submodule of your project (the demo and the tests are left out, and nothing is downloaded):
 
