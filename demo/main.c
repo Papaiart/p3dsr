@@ -1012,10 +1012,12 @@ static void tour_overlay(float t)
         if (t < c->begin || t >= c->end) continue;
         float typed = 28.0f * p3_minf(t - c->begin, c->end - t); /* characters, in and back out */
         int big = height / 110 > 1 ? height / 110 : 1, fine = height / 240 > 1 ? height / 240 : 1;
-        int x = width / 16, title_h = 8 * big, line_h = 8 * fine;
+        ui.scale = fine;
+        int line_h = r3_ui_line_height(&ui);
+        ui.scale = big;
+        int x = width / 16, title_h = r3_ui_line_height(&ui);
         int y = height - bar - height / 20 - title_h - line_h - 3 * fine;
         int n = (int)p3_minf(typed, (float)strlen(c->title));
-        ui.scale = big;
         r3_ui_text(&ui, x, y, r3_rgb565(255, 255, 255), "%.*s", n, c->title);
         n = (int)p3_minf(p3_maxf(typed - 4.0f, 0.0f), (float)strlen(c->subtitle));
         ui.scale = fine;
@@ -1132,11 +1134,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM l
     case WM_KEYDOWN: case WM_SYSKEYDOWN: {
         int repeat = (lp >> 30) & 1;
         if (wp < 256) key_held[wp] = 1;
-        switch (wp) { /* the arrows drive the car */
-        case VK_RETURN: ui_input.activate = 1; break;
-        case VK_BACK: ui_input.back = 1; break;
-        }
         if (repeat) break;
+        switch (wp) { /* the arrows drive the car */
+        case VK_RETURN: ui_input.pressed |= R3_UI_NAV_CONFIRM; break;
+        case VK_BACK: ui_input.pressed |= R3_UI_NAV_CANCEL; break;
+        }
         if (tour.active && wp != VK_ESCAPE && wp != 'P' && wp != 'V' && wp != 'T') tour_stop(); /* yours now */
         switch (wp) {
         case VK_ESCAPE: running = 0; break;
@@ -1273,9 +1275,10 @@ static double physics_ms;
 static void draw_ui(double render_ms, double fps)
 {
     r3_ui_input in = ui_input;
-    in.mouse_x = looking ? -1 : mouse_x;
-    in.mouse_y = looking ? -1 : mouse_y;
-    in.mouse_down = mouse_down && !held;
+    in.pointer_x = looking ? -1 : mouse_x;
+    in.pointer_y = looking ? -1 : mouse_y;
+    in.pointer_down = mouse_down && !held;
+    in.held = (key_held[VK_RETURN] ? R3_UI_NAV_CONFIRM : 0) | (key_held[VK_BACK] ? R3_UI_NAV_CANCEL : 0);
     memset(&ui_input, 0, sizeof ui_input);
     r3_ui_begin(&ui, &in);
     int s = ui.scale, line = r3_ui_line_height(&ui);

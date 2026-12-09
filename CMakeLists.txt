@@ -18,8 +18,8 @@ project(P3DSR
 option(P3DSR_BUILD_TESTS "Build the test program and register it with CTest" ${PROJECT_IS_TOP_LEVEL})
 option(P3DSR_BUILD_DEMO "Build p3dsr_demo, a Win32 scene drawn with the R3DSR software renderer"
        ${PROJECT_IS_TOP_LEVEL})
-set(P3DSR_R3DSR_COMMIT 3309b9c21065482106677900d258cdee30cbc855)
-set(P3DSR_R3DSR_SHA256 21e5c961355cd259b57b9e56ff7e831bc30084136cc8f222f249f5b339e32e90)
+set(P3DSR_R3DSR_COMMIT 534a5d24ab6cb0fd4f65b1e7ad4fbfa4771759a9)
+set(P3DSR_R3DSR_SHA256 5d674312968799f24b9d60aaa89097910bfcfce7f5ceba525618d4ce87798cf9)
 
 function(p3dsr_warnings target)
     if(MSVC)
