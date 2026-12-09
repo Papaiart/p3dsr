@@ -15,6 +15,9 @@ project(P3DSR
 # commits below, checked against their hashes). To build it from copies you already have instead:
 #   -DFETCHCONTENT_SOURCE_DIR_R3DSR=path/to/r3dsr -DFETCHCONTENT_SOURCE_DIR_UI3DSR=path/to/ui3dsr
 
+if(CMAKE_VERSION VERSION_LESS 3.21) # PROJECT_IS_TOP_LEVEL came with 3.21
+    string(COMPARE EQUAL "${CMAKE_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}" PROJECT_IS_TOP_LEVEL)
+endif()
 option(P3DSR_BUILD_TESTS "Build the test program and register it with CTest" ${PROJECT_IS_TOP_LEVEL})
 option(P3DSR_BUILD_DEMO "Build p3dsr_demo, a Win32 scene drawn with the R3DSR software renderer"
        ${PROJECT_IS_TOP_LEVEL})
