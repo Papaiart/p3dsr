@@ -23,7 +23,7 @@
 
 #include "p3dsr.h"
 #include "r3dsr.h"
-#include "r3dsr_ui.h"
+#include "ui3dsr_r3dsr.h"
 #include "r3dsr_bmp.h"
 
 #include <math.h>
@@ -628,7 +628,7 @@ static uint8_t *stencil_buffer;
 static r3_clip_vertex *scratch;
 static const int scratch_capacity = 16384;
 static r3_context ctx;
-static r3_ui ui;
+static ui3 ui;
 static float fov = 65.0f * PI / 180.0f;
 
 static struct { p3_vec3 eye; float yaw, pitch; } camera;
@@ -644,7 +644,7 @@ static void set_resolution(int index)
     stencil_buffer = (uint8_t *)malloc((size_t)width * height);
     r3_init(&ctx, width, height, color_buffer, depth_buffer, stencil_buffer, scratch, scratch_capacity);
     int scale = height / 300;
-    r3_ui_init(&ui, &ctx, scale < 1 ? 1 : scale);
+    ui3_init_r3dsr(&ui, &ctx, scale < 1 ? 1 : scale);
 }
 
 static p3_vec3 camera_forward(void)
@@ -1003,27 +1003,27 @@ static void tour_overlay(float t)
     r3_fill_rect(&ctx, 0, 0, width, bar, 0, 255);
     r3_fill_rect(&ctx, 0, height - bar, width, bar, 0, 255);
 
-    r3_ui_input none;
+    ui3_input none;
     memset(&none, 0, sizeof none);
     int scale = ui.scale;
-    r3_ui_begin(&ui, &none);
+    ui3_begin(&ui, &none);
     for (int i = 0; i < TOUR_CAPTIONS; i++) {
         const tour_caption *c = &tour_captions[i];
         if (t < c->begin || t >= c->end) continue;
         float typed = 28.0f * p3_minf(t - c->begin, c->end - t); /* characters, in and back out */
         int big = height / 110 > 1 ? height / 110 : 1, fine = height / 240 > 1 ? height / 240 : 1;
         ui.scale = fine;
-        int line_h = r3_ui_line_height(&ui);
+        int line_h = ui3_line_height(&ui);
         ui.scale = big;
-        int x = width / 16, title_h = r3_ui_line_height(&ui);
+        int x = width / 16, title_h = ui3_line_height(&ui);
         int y = height - bar - height / 20 - title_h - line_h - 3 * fine;
         int n = (int)p3_minf(typed, (float)strlen(c->title));
-        r3_ui_text(&ui, x, y, r3_rgb565(255, 255, 255), "%.*s", n, c->title);
+        ui3_text(&ui, x, y, r3_rgb565(255, 255, 255), "%.*s", n, c->title);
         n = (int)p3_minf(p3_maxf(typed - 4.0f, 0.0f), (float)strlen(c->subtitle));
         ui.scale = fine;
-        r3_ui_text(&ui, x + fine, y + title_h + 3 * fine, r3_rgb565(215, 222, 235), "%.*s", n, c->subtitle);
+        ui3_text(&ui, x + fine, y + title_h + 3 * fine, r3_rgb565(215, 222, 235), "%.*s", n, c->subtitle);
     }
-    r3_ui_end(&ui);
+    ui3_end(&ui);
     ui.scale = scale;
 
     float black = p3_maxf(1.0f - between(t, 0.0f, 1.6f), between(t, TOUR_LENGTH - 2.2f, TOUR_LENGTH - 0.2f));
@@ -1036,7 +1036,7 @@ static void tour_overlay(float t)
 
 static HWND window;
 static int running = 1;
-static r3_ui_input ui_input;
+static ui3_input ui_input;
 static int mouse_x = -1, mouse_y = -1, mouse_down, looking, click_pending;
 static POINT look_last;
 static float look_dx, look_dy, wheel;
@@ -1136,8 +1136,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM l
         if (wp < 256) key_held[wp] = 1;
         if (repeat) break;
         switch (wp) { /* the arrows drive the car */
-        case VK_RETURN: ui_input.pressed |= R3_UI_NAV_CONFIRM; break;
-        case VK_BACK: ui_input.pressed |= R3_UI_NAV_CANCEL; break;
+        case VK_RETURN: ui_input.pressed |= UI3_NAV_CONFIRM; break;
+        case VK_BACK: ui_input.pressed |= UI3_NAV_CANCEL; break;
         }
         if (tour.active && wp != VK_ESCAPE && wp != 'P' && wp != 'V' && wp != 'T') tour_stop(); /* yours now */
         switch (wp) {
@@ -1274,57 +1274,57 @@ static double physics_ms;
 
 static void draw_ui(double render_ms, double fps)
 {
-    r3_ui_input in = ui_input;
+    ui3_input in = ui_input;
     in.pointer_x = looking ? -1 : mouse_x;
     in.pointer_y = looking ? -1 : mouse_y;
     in.pointer_down = mouse_down && !held;
-    in.held = (key_held[VK_RETURN] ? R3_UI_NAV_CONFIRM : 0) | (key_held[VK_BACK] ? R3_UI_NAV_CANCEL : 0);
+    in.held = (key_held[VK_RETURN] ? UI3_NAV_CONFIRM : 0) | (key_held[VK_BACK] ? UI3_NAV_CANCEL : 0);
     memset(&ui_input, 0, sizeof ui_input);
-    r3_ui_begin(&ui, &in);
-    int s = ui.scale, line = r3_ui_line_height(&ui);
+    ui3_begin(&ui, &in);
+    int s = ui.scale, line = ui3_line_height(&ui);
     uint16_t dim = r3_rgb565(40, 50, 70);
     p3_world_stats st = p3_world_get_stats(world);
     if (settings.show_panel) {
         int panel_width = 150 * s, margin = 4 * s;
-        r3_ui_panel_begin(&ui, "P3DSR physics", margin, margin, panel_width, 0);
-        r3_ui_label(&ui, "%.0f fps, draw %.1f ms", fps, render_ms);
-        r3_ui_label(&ui, "physics %.2f ms", physics_ms);
-        r3_ui_label(&ui, "%d bodies, %d awake", st.bodies, st.awake_bodies);
-        r3_ui_label(&ui, "%d pairs, %d contacts", st.pairs, st.contacts);
-        r3_ui_label(&ui, "%d joints, %d vehicle", st.joints, st.vehicles);
-        if (car) r3_ui_label(&ui, "car %.0f km/h", fabsf(p3_vehicle_speed(car)) * 3.6f);
-        r3_ui_label(&ui, "%dx%d, %d tris", width, height, triangles_drawn);
-        r3_ui_checkbox(&ui, "Paused (P)", &settings.paused);
-        if (r3_ui_checkbox(&ui, "Paddle", &settings.paddle_on) && paddle)
+        ui3_panel_begin(&ui, "P3DSR physics", margin, margin, panel_width, 0);
+        ui3_label(&ui, "%.0f fps, draw %.1f ms", fps, render_ms);
+        ui3_label(&ui, "physics %.2f ms", physics_ms);
+        ui3_label(&ui, "%d bodies, %d awake", st.bodies, st.awake_bodies);
+        ui3_label(&ui, "%d pairs, %d contacts", st.pairs, st.contacts);
+        ui3_label(&ui, "%d joints, %d vehicle", st.joints, st.vehicles);
+        if (car) ui3_label(&ui, "car %.0f km/h", fabsf(p3_vehicle_speed(car)) * 3.6f);
+        ui3_label(&ui, "%dx%d, %d tris", width, height, triangles_drawn);
+        ui3_checkbox(&ui, "Paused (P)", &settings.paused);
+        if (ui3_checkbox(&ui, "Paddle", &settings.paddle_on) && paddle)
             p3_body_set_velocity(paddle, p3_v3_zero(), p3_v3(0.0f, settings.paddle_on ? 0.5f : 0.0f, 0.0f));
-        r3_ui_checkbox(&ui, "Shadows (H)", &settings.shadows);
-        r3_ui_checkbox(&ui, "Contacts (C)", &settings.contacts);
-        r3_ui_checkbox(&ui, "Joints (J)", &settings.joints);
-        r3_ui_checkbox(&ui, "Follow car (F)", &settings.follow);
-        r3_ui_checkbox(&ui, "Sleep tint (Z)", &settings.sleep_tint);
-        r3_ui_checkbox(&ui, "VSync (V)", &settings.vsync);
-        r3_ui_slider(&ui, "Time", &settings.time_scale, 0.05f, 2.0f);
-        if (r3_ui_button(&ui, "Resolution +")) pending_resolution = resolution + 1;
-        if (r3_ui_button(&ui, "Resolution -")) pending_resolution = resolution - 1;
+        ui3_checkbox(&ui, "Shadows (H)", &settings.shadows);
+        ui3_checkbox(&ui, "Contacts (C)", &settings.contacts);
+        ui3_checkbox(&ui, "Joints (J)", &settings.joints);
+        ui3_checkbox(&ui, "Follow car (F)", &settings.follow);
+        ui3_checkbox(&ui, "Sleep tint (Z)", &settings.sleep_tint);
+        ui3_checkbox(&ui, "VSync (V)", &settings.vsync);
+        ui3_slider(&ui, "Time", &settings.time_scale, 0.05f, 2.0f);
+        if (ui3_button(&ui, "Resolution +")) pending_resolution = resolution + 1;
+        if (ui3_button(&ui, "Resolution -")) pending_resolution = resolution - 1;
         panel_bottom[0] = ui.cursor_y + 4 * s;
-        r3_ui_panel_end(&ui);
+        ui3_panel_end(&ui);
 
-        r3_ui_panel_begin(&ui, "Spawn", width - margin - panel_width, margin, panel_width, 0);
-        if (r3_ui_button(&ui, "Sphere (1)")) drop_in_front(0);
-        if (r3_ui_button(&ui, "Box (2)")) drop_in_front(1);
-        if (r3_ui_button(&ui, "Capsule (3)")) drop_in_front(2);
-        if (r3_ui_button(&ui, "Rain of 40 (4)")) rain();
-        if (r3_ui_button(&ui, "Pyramid (5)")) pyramid_in_front();
-        if (r3_ui_button(&ui, "Shoot ball (Space)")) shoot();
-        if (r3_ui_button(&ui, "Reset (R)")) reset_world();
-        if (r3_ui_button(&ui, "Tour (T)")) tour_start();
-        if (r3_ui_button(&ui, "Quit")) running = 0;
+        ui3_panel_begin(&ui, "Spawn", width - margin - panel_width, margin, panel_width, 0);
+        if (ui3_button(&ui, "Sphere (1)")) drop_in_front(0);
+        if (ui3_button(&ui, "Box (2)")) drop_in_front(1);
+        if (ui3_button(&ui, "Capsule (3)")) drop_in_front(2);
+        if (ui3_button(&ui, "Rain of 40 (4)")) rain();
+        if (ui3_button(&ui, "Pyramid (5)")) pyramid_in_front();
+        if (ui3_button(&ui, "Shoot ball (Space)")) shoot();
+        if (ui3_button(&ui, "Reset (R)")) reset_world();
+        if (ui3_button(&ui, "Tour (T)")) tour_start();
+        if (ui3_button(&ui, "Quit")) running = 0;
         panel_bottom[1] = ui.cursor_y + 4 * s;
-        r3_ui_panel_end(&ui);
+        ui3_panel_end(&ui);
     }
     const char *help = "arrows drive  B handbrake  F follow  LMB drag  RMB+WASD fly  Space shoot  1-5 spawn  R reset  F1 panel";
-    if (r3_ui_text_width(&ui, help) + 12 * s <= width) r3_ui_text(&ui, 6 * s, height - line - 4 * s, dim, "%s", help);
-    r3_ui_end(&ui);
+    if (ui3_text_width(&ui, help) + 12 * s <= width) ui3_text(&ui, 6 * s, height - line - 4 * s, dim, "%s", help);
+    ui3_end(&ui);
 }
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, int show)

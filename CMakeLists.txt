@@ -11,15 +11,17 @@ project(P3DSR
 #   ctest --test-dir build -C Release --output-on-failure
 #   build/Release/p3dsr_demo.exe          (Windows: the R3DSR-rendered test scene)
 #
-# The demo is drawn with R3DSR, which CMake downloads the first time it configures (the commit below, checked
-# against its hash). To build it from a copy you already have instead:
-#   -DFETCHCONTENT_SOURCE_DIR_R3DSR=path/to/r3dsr
+# The demo is drawn with R3DSR and its panels with UI3DSR, which CMake downloads the first time it configures (the
+# commits below, checked against their hashes). To build it from copies you already have instead:
+#   -DFETCHCONTENT_SOURCE_DIR_R3DSR=path/to/r3dsr -DFETCHCONTENT_SOURCE_DIR_UI3DSR=path/to/ui3dsr
 
 option(P3DSR_BUILD_TESTS "Build the test program and register it with CTest" ${PROJECT_IS_TOP_LEVEL})
 option(P3DSR_BUILD_DEMO "Build p3dsr_demo, a Win32 scene drawn with the R3DSR software renderer"
        ${PROJECT_IS_TOP_LEVEL})
-set(P3DSR_R3DSR_COMMIT 534a5d24ab6cb0fd4f65b1e7ad4fbfa4771759a9)
-set(P3DSR_R3DSR_SHA256 5d674312968799f24b9d60aaa89097910bfcfce7f5ceba525618d4ce87798cf9)
+set(P3DSR_R3DSR_COMMIT fb383421f34276f82047bfb6e944031de4cd2595)
+set(P3DSR_R3DSR_SHA256 cf366954aaa71d718d852d77e52fd202c91d236613c65426529443649a3ee5ab)
+set(P3DSR_UI3DSR_COMMIT e613674fc2e3c938e916195806e53027f7bc4917)
+set(P3DSR_UI3DSR_SHA256 3b8d73ea684ab248d5aefbd2365cd751e035950af7aab7138659cf5c10d7264b)
 
 function(p3dsr_warnings target)
     if(MSVC)
@@ -57,9 +59,13 @@ if(P3DSR_BUILD_DEMO AND WIN32)
         URL https://github.com/Papaiart/r3dsr/archive/${P3DSR_R3DSR_COMMIT}.zip
         URL_HASH SHA256=${P3DSR_R3DSR_SHA256}
     )
-    FetchContent_MakeAvailable(r3dsr) # as a subproject R3DSR builds only its libraries
+    FetchContent_Declare(ui3dsr
+        URL https://github.com/Papaiart/ui3dsr/archive/${P3DSR_UI3DSR_COMMIT}.zip
+        URL_HASH SHA256=${P3DSR_UI3DSR_SHA256}
+    )
+    FetchContent_MakeAvailable(r3dsr ui3dsr) # as subprojects both build only their libraries; UI3DSR after R3DSR
     add_executable(p3dsr_demo WIN32 demo/main.c)
-    target_link_libraries(p3dsr_demo PRIVATE p3dsr r3dsr::r3dsr user32 gdi32 dwmapi)
+    target_link_libraries(p3dsr_demo PRIVATE p3dsr r3dsr::r3dsr ui3dsr::r3dsr user32 gdi32 dwmapi)
     target_include_directories(p3dsr_demo PRIVATE ${r3dsr_SOURCE_DIR}/support) # r3dsr_bmp.h for --capture
     p3dsr_warnings(p3dsr_demo)
 endif()
