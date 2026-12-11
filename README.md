@@ -13,7 +13,8 @@ joints and a car in the scene a physics step takes 0.77 ms on average on one cor
 P3DSR simulates spheres, capsules and boxes that fall, roll, slide, stack and bounce, against each other and
 against triangle meshes, joins them with ball, hinge, slider, fixed and distance joints, and drives cars on ray
 cast wheels. It needs only the C standard library, keeps no global state, and the same scene stepped
-the same way gives the same result bit for bit. It draws nothing: read each body's position and orientation and
+the same way gives the same result bit for bit, on every platform: its sine, cosine and arctangent are its own,
+not the C library's (build without contracted multiply-adds, as its CMakeLists.txt does). It draws nothing: read each body's position and orientation and
 draw it with whatever renderer you use.
 
 The [programmer's manual](docs/manual/p3dsr_manual.pdf) (PDF, 49 pages) explains every feature, with examples that
@@ -363,7 +364,7 @@ A video made from them is smooth however fast the computer is, for example with
 
 ## Tests
 
-`ctest` runs one program of 44 tests. Where physics has a formula, the engine is held to it: a sphere rolls
+`ctest` runs one program of 45 tests. Where physics has a formula, the engine is held to it: a sphere rolls
 down a mesh ramp at 5/7 g sin θ, a box slides at g (sin θ - μ cos θ) and stays put when μ > tan θ, a ball bounces
 back to e² of its height, equal masses swap velocities in an elastic collision with the momentum kept, rolling
 resistance stops a ball where it should. The others check resting heights on boxes and across the seams of a
@@ -392,6 +393,10 @@ brakes hold it and, released, it rolls down at g sin θ / (1 + 4I / (m r²)). Th
 Ackermann steering turns it at speed / R, that at 20 m/s no tyre turns it harder than its grip allows, a drive over
 a bumpy terrain mesh, that it sleeps and wakes (with the platform it is parked on, too), and that it falls when
 the platform is destroyed.
+
+The last test holds P3DSR's own sine, cosine and arctangent to the C library's, in double precision and rounded to
+float: within one unit in the last place over 23 turns each way and every direction of a circle, exact at 0, π/2,
+π/4 and π.
 
 ## Limits
 

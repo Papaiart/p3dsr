@@ -26,12 +26,14 @@ set(P3DSR_R3DSR_SHA256 cf366954aaa71d718d852d77e52fd202c91d236613c65426529443649
 set(P3DSR_UI3DSR_COMMIT 538451b385628ba6cbc10820747cade2118df232)
 set(P3DSR_UI3DSR_SHA256 21a17826872a2c1f81d73175331ee85b7729bcac14fa03cdfe29e200e0103889)
 
+# Warnings, and no contracted multiply-adds: a fused a * b + c is rounded once where the source rounds it twice, and
+# a scene must step to the same bits on every platform. MSVC's default /fp:precise does not contract.
 function(p3dsr_warnings target)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4)
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
     else()
-        target_compile_options(${target} PRIVATE -Wall -Wextra)
+        target_compile_options(${target} PRIVATE -Wall -Wextra -ffp-contract=off)
     endif()
 endfunction()
 

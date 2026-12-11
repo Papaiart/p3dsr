@@ -53,7 +53,7 @@ static float value_at(const p3_joint *j, p3_vec3 pa, p3_quat qa, p3_vec3 pb, p3_
     case P3_JOINT_HINGE: {
         /* the twist about the axis: the rotation's part along it */
         p3_quat e = rotation_error(j, qa, qb);
-        return 2.0f * atan2f(p3_dot(p3_v3(e.x, e.y, e.z), j->local_axis_a), e.w);
+        return 2.0f * p3_atan2(p3_dot(p3_v3(e.x, e.y, e.z), j->local_axis_a), e.w);
     }
     case P3_JOINT_SLIDER: return p3_dot(d, p3_rotate(qa, j->local_axis_a));
     case P3_JOINT_DISTANCE: return p3_len(d);

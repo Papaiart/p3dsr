@@ -60,6 +60,58 @@ P3_INLINE void p3_basis(p3_vec3 n, p3_vec3 *t1, p3_vec3 *t2)
     *t2 = p3_v3(b, sign + n.y * n.y * a, -n.y);
 }
 
+/* ---- sine, cosine and arctangent -------------------------------------------------------------------------- */
+
+/*
+ * P3DSR's own, in place of the C library's sinf, cosf and atan2f, whose last bit differs from one C library to
+ * another: these use only + - * / (in double precision) and floor, which every IEEE 754 machine rounds alike, so a
+ * scene steps to the same bits on every platform (given a compiler that does not fuse a * b + c into one rounding:
+ * see CMakeLists.txt). Both are within one unit in the last place of the float they return.
+ */
+P3_INLINE void p3_sin_cos(float radians, float *s, float *c)
+{
+    double x = (double)radians;
+    if (x - x != 0.0) { /* NaN or an infinity: NaN */
+        *s = *c = (float)(x - x);
+        return;
+    }
+    /* r = x less the nearest multiple k of pi / 2 (pi / 2 in two parts, so r keeps its precision), |r| <= pi / 4 */
+    double k = floor(x * 0.63661977236758134308 + 0.5);
+    double r = (x - k * 1.5707963267948966) - k * 6.123233995736766e-17;
+    double r2 = r * r;
+    double sr = r * (1.0 + r2 * (-1.0 / 6.0 + r2 * (1.0 / 120.0 + r2 * (-1.0 / 5040.0 + r2 * (1.0 / 362880.0 +
+                r2 * (-1.0 / 39916800.0 + r2 * (1.0 / 6227020800.0)))))));
+    double cr = 1.0 + r2 * (-0.5 + r2 * (1.0 / 24.0 + r2 * (-1.0 / 720.0 + r2 * (1.0 / 40320.0 +
+                r2 * (-1.0 / 3628800.0 + r2 * (1.0 / 479001600.0 + r2 * (-1.0 / 87178291200.0)))))));
+    switch ((int)(k - 4.0 * floor(k * 0.25))) { /* the quarter turn */
+    case 0: *s = (float)sr; *c = (float)cr; break;
+    case 1: *s = (float)cr; *c = (float)-sr; break;
+    case 2: *s = (float)-sr; *c = (float)-cr; break;
+    default: *s = (float)-cr; *c = (float)sr; break;
+    }
+}
+
+/* The angle of (x, y) from the x axis, -pi..pi. atan2(0, 0) is 0, and -0 counts as 0. */
+P3_INLINE float p3_atan2(float y, float x)
+{
+    double ay = y < 0.0f ? -(double)y : (double)y, ax = x < 0.0f ? -(double)x : (double)x;
+    if (y != y || x != x) return y + x;
+    if (ay == 0.0 && ax == 0.0) return 0.0f;
+    /* t = the smaller over the larger, 0..1; an angle above 15 degrees moved down by 30 (tan 30 = 1 / sqrt 3) */
+    double t = ay > 1e300 && ax > 1e300 ? 1.0 : ay <= ax ? ay / ax : ax / ay, base = 0.0; /* inf / inf: 45 degrees */
+    if (t > 0.26794919243112270) {
+        t = (t * 1.7320508075688772 - 1.0) / (t + 1.7320508075688772);
+        base = 0.52359877559829887;
+    }
+    double t2 = t * t;
+    double a = base + t * (1.0 + t2 * (-1.0 / 3.0 + t2 * (1.0 / 5.0 + t2 * (-1.0 / 7.0 + t2 * (1.0 / 9.0 +
+               t2 * (-1.0 / 11.0 + t2 * (1.0 / 13.0 + t2 * (-1.0 / 15.0 + t2 * (1.0 / 17.0 + t2 * (-1.0 / 19.0 +
+               t2 * (1.0 / 21.0 + t2 * (-1.0 / 23.0))))))))))));
+    if (ay > ax) a = 1.5707963267948966 - a;
+    if (x < 0.0f) a = 3.1415926535897932 - a;
+    return (float)(y < 0.0f ? -a : a);
+}
+
 /* ---- quaternions ------------------------------------------------------------------------------------------ */
 
 P3_INLINE p3_quat p3_q(float x, float y, float z, float w) { p3_quat q; q.x = x; q.y = y; q.z = z; q.w = w; return q; }
@@ -82,8 +134,9 @@ P3_INLINE p3_quat p3_q_normalize(p3_quat q)
 P3_INLINE p3_quat p3_q_axis_angle(p3_vec3 axis, float radians)
 {
     p3_vec3 a = p3_normalize(axis);
-    float s = sinf(radians * 0.5f);
-    return p3_q(a.x * s, a.y * s, a.z * s, cosf(radians * 0.5f));
+    float s, c;
+    p3_sin_cos(radians * 0.5f, &s, &c);
+    return p3_q(a.x * s, a.y * s, a.z * s, c);
 }
 P3_INLINE p3_vec3 p3_rotate(p3_quat q, p3_vec3 v)
 {

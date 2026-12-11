@@ -1,7 +1,8 @@
 /*
  * P3DSR tests: resting contacts, stacking, rolling and sliding against analytic results, restitution, momentum,
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
- * meshes, tunnelling, ray casts, sleeping, kinematic bodies, determinism, rotation locks, joints and vehicles.
+ * meshes, tunnelling, ray casts, sleeping, kinematic bodies, determinism, rotation locks, joints and vehicles, and
+ * P3DSR's own sine, cosine and arctangent.
  */
 #include "p3dsr.h"
 
@@ -1443,6 +1444,56 @@ static void test_vehicle_world(void)
     p3_world_destroy(w);
 }
 
+/* how many floats apart a and b are (both finite) */
+static long ulps(float a, float b)
+{
+    int32_t ia, ib;
+    memcpy(&ia, &a, 4);
+    memcpy(&ib, &b, 4);
+    if (ia < 0) ia = (int32_t)(0x80000000u - (uint32_t)ia);
+    if (ib < 0) ib = (int32_t)(0x80000000u - (uint32_t)ib);
+    return labs((long)ia - (long)ib);
+}
+
+/* p3_sin_cos and p3_atan2 against the C library's double sin, cos and atan2 rounded to float: within one unit in the
+   last place, exact where the answer is exact, NaN for NaN */
+static void test_trig(void)
+{
+    volatile float zero = 0.0f; /* not folded: a constant 1 / 0 is an error to some compilers */
+    float s, c;
+    long worst_s = 0, worst_c = 0, worst_a = 0;
+    p3_sin_cos(0.0f, &s, &c);
+    CHECK(s == 0.0f && c == 1.0f, "sin, cos 0 = %g, %g", s, c);
+    p3_sin_cos(1e-20f, &s, &c);
+    CHECK(s == 1e-20f && c == 1.0f, "sin, cos 1e-20 = %g, %g", s, c);
+    for (int i = -200000; i <= 200000; i++) {
+        float x = (float)i * 0.000731f; /* -146 .. 146 radians, about 23 turns each way */
+        p3_sin_cos(x, &s, &c);
+        long es = ulps(s, (float)sin((double)x)), ec = ulps(c, (float)cos((double)x));
+        if (fabs(sin((double)x)) > 1e-6 && es > worst_s) worst_s = es;
+        if (fabs(cos((double)x)) > 1e-6 && ec > worst_c) worst_c = ec;
+    }
+    CHECK(worst_s <= 1 && worst_c <= 1, "sin %ld, cos %ld units in the last place off", worst_s, worst_c);
+    p3_sin_cos(3.14159265f, &s, &c); /* the float nearest pi is a little more than pi */
+    CHECK(s == (float)sin((double)3.14159265f) && c == -1.0f, "sin, cos pi = %g, %g", s, c);
+    p3_sin_cos(1.0f / zero, &s, &c);
+    CHECK(s != s && c != c, "sin, cos of infinity = %g, %g", s, c);
+
+    CHECK(p3_atan2(0.0f, 0.0f) == 0.0f && p3_atan2(0.0f, 1.0f) == 0.0f, "atan2 of 0");
+    CHECK(p3_atan2(1.0f, 0.0f) == (float)(3.14159265358979 / 2) && p3_atan2(-1.0f, 0.0f) == -(float)(3.14159265358979 / 2),
+          "atan2 of the y axis = %.9g", p3_atan2(1.0f, 0.0f));
+    CHECK(p3_atan2(0.0f, -1.0f) == (float)3.14159265358979 && p3_atan2(1.0f, 1.0f) == (float)(3.14159265358979 / 4),
+          "atan2(0, -1) = %.9g, atan2(1, 1) = %.9g", p3_atan2(0.0f, -1.0f), p3_atan2(1.0f, 1.0f));
+    for (int i = 0; i < 4000; i++) {
+        float angle = (float)i * 0.0015707963f - 3.14159265f, r = 0.001f + (float)(i % 7) * 3.0f;
+        float y = r * (float)sin((double)angle), x = r * (float)cos((double)angle);
+        long e = ulps(p3_atan2(y, x), (float)atan2((double)y, (double)x));
+        if (e > worst_a) worst_a = e;
+    }
+    CHECK(worst_a <= 1, "atan2 %ld units in the last place off", worst_a);
+    CHECK(p3_atan2(zero / zero, 1.0f) != p3_atan2(zero / zero, 1.0f), "atan2 of NaN");
+}
+
 int main(void)
 {
     struct { const char *name; void (*run)(void); } tests[] = {
@@ -1490,6 +1541,7 @@ int main(void)
         { "vehicle on a slope: brake hold, roll", test_vehicle_slope },
         { "vehicle over a terrain mesh", test_vehicle_terrain },
         { "vehicle on a platform, validation", test_vehicle_world },
+        { "sine, cosine and arctangent of its own", test_trig },
     };
     int count = (int)(sizeof tests / sizeof tests[0]);
     for (int i = 0; i < count; i++) {
