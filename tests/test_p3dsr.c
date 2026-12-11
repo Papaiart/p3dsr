@@ -1444,6 +1444,22 @@ static void test_vehicle_world(void)
     p3_world_destroy(w);
 }
 
+/* gravity changed on a world whose bodies sleep: they wake and fall the new way, at its g */
+static void test_set_gravity(void)
+{
+    p3_world *w = new_world();
+    ground(w);
+    p3_body *ball = add(w, P3_DYNAMIC, p3_sphere(0.5f), p3_v3(0.0f, 0.5f, 0.0f), p3_q_identity());
+    run(w, 3.0f);
+    CHECK(!ball->awake, "the ball rests and sleeps");
+    p3_world_set_gravity(w, p3_v3(0.0f, 4.0f, 0.0f));
+    CHECK(ball->awake && p3_world_gravity(w).y == 4.0f, "set: awake %d, gravity %g", ball->awake, p3_world_gravity(w).y);
+    run(w, 1.0f);
+    /* up and away from the ground at 4 m/s^2 (less the damping of 0.01 a second) */
+    CHECK(fabsf(ball->linear_velocity.y - 4.0f) < 0.1f, "after 1 s up: %g m/s", ball->linear_velocity.y);
+    p3_world_destroy(w);
+}
+
 /* how many floats apart a and b are (both finite) */
 static long ulps(float a, float b)
 {
@@ -1541,6 +1557,7 @@ int main(void)
         { "vehicle on a slope: brake hold, roll", test_vehicle_slope },
         { "vehicle over a terrain mesh", test_vehicle_terrain },
         { "vehicle on a platform, validation", test_vehicle_world },
+        { "gravity changed while bodies sleep", test_set_gravity },
         { "sine, cosine and arctangent of its own", test_trig },
     };
     int count = (int)(sizeof tests / sizeof tests[0]);

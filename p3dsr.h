@@ -392,6 +392,9 @@ p3_vehicle *p3_world_vehicle(p3_world *world, int index);
    body it destroys. */
 const p3_manifold *p3_world_manifolds(const p3_world *world, int *count);
 p3_world_stats p3_world_get_stats(const p3_world *world);
+/* The gravity of the world's definition, changed for the steps to come; every body is woken to feel it. */
+void p3_world_set_gravity(p3_world *world, p3_vec3 gravity);
+p3_vec3 p3_world_gravity(const p3_world *world);
 
 /* The closest hit along origin + direction * t, 0 <= t <= max_distance (direction need not be unit length; the
    distance is in units of its length). ignore may be NULL. Returns 1 on a hit. */

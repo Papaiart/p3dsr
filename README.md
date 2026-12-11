@@ -103,7 +103,8 @@ draw_capsule(body->position, body->orientation);
 
 Units are metres, kilograms and seconds, Y is up, and the world is right-handed. A body's fields can be read at
 any time; change them through `p3_body_set_transform`, `p3_body_set_velocity`, `p3_body_apply_force` and
-`p3_body_apply_impulse`, which also wake it up.
+`p3_body_apply_impulse`, which also wake it up. `p3_world_set_gravity` changes the gravity later on and wakes
+every body to feel it.
 
 ## Shapes and bodies
 
@@ -364,7 +365,7 @@ A video made from them is smooth however fast the computer is, for example with
 
 ## Tests
 
-`ctest` runs one program of 45 tests. Where physics has a formula, the engine is held to it: a sphere rolls
+`ctest` runs one program of 46 tests. Where physics has a formula, the engine is held to it: a sphere rolls
 down a mesh ramp at 5/7 g sin θ, a box slides at g (sin θ - μ cos θ) and stays put when μ > tan θ, a ball bounces
 back to e² of its height, equal masses swap velocities in an elastic collision with the momentum kept, rolling
 resistance stops a ball where it should. The others check resting heights on boxes and across the seams of a
@@ -392,7 +393,7 @@ a free wheel taking I a / r² to spin up, locked wheels skid it to a stop in v²
 brakes hold it and, released, it rolls down at g sin θ / (1 + 4I / (m r²)). The others check wheelspin, that
 Ackermann steering turns it at speed / R, that at 20 m/s no tyre turns it harder than its grip allows, a drive over
 a bumpy terrain mesh, that it sleeps and wakes (with the platform it is parked on, too), and that it falls when
-the platform is destroyed.
+the platform is destroyed. Changing the gravity wakes a ball asleep on the ground, and it rises at the new g.
 
 The last test holds P3DSR's own sine, cosine and arctangent to the C library's, in double precision and rounded to
 float: within one unit in the last place over 23 turns each way and every direction of a circle, exact at 0, π/2,

@@ -476,6 +476,15 @@ const p3_manifold *p3_world_manifolds(const p3_world *world, int *count)
 
 p3_world_stats p3_world_get_stats(const p3_world *world) { return world->stats; }
 
+void p3_world_set_gravity(p3_world *world, p3_vec3 gravity)
+{
+    world->def.gravity = gravity;
+    for (int i = 0; i < world->capacity; i++)
+        if (world->bodies[i].in_use) p3_body_wake(&world->bodies[i]); /* a resting body must feel the change */
+}
+
+p3_vec3 p3_world_gravity(const p3_world *world) { return world->def.gravity; }
+
 /* ------------------------------------------------------------------------------------------------------------ */
 /* joints (the solver is in p3dsr_joint.c)                                                                        */
 /* ------------------------------------------------------------------------------------------------------------ */
