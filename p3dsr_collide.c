@@ -5,7 +5,10 @@
  * Spheres and capsules are both "round" shapes: a core segment (a single point for a sphere) with a radius. Their
  * contacts come from the closest points between the core and the other shape. Boxes and triangles are convex
  * polyhedra: the separating axis test finds the axis of least penetration, then the incident face is clipped
- * against the reference face (or the two closest edges give one point).
+ * against the reference face (or the two closest edges give one point). A cylinder against a box, a triangle or
+ * another cylinder: the separating axis test over the axes their faces, edges, vertices and closest points give,
+ * then the two features that face each other along the axis (a face, the cylinder's cap, side line or rim point, an
+ * edge or a vertex) are clipped against each other.
  */
 #include "p3dsr_internal.h"
 
@@ -40,6 +43,15 @@ void p3__shape_bounds(const p3_shape *shape, p3_vec3 position, p3_quat orientati
         p3_mat3 r = p3_q_to_mat3(orientation);
         p3_vec3 h = shape->half_extents;
         p3_vec3 e = p3_add(p3_add(p3_scale(p3_abs(r.c0), h.x), p3_scale(p3_abs(r.c1), h.y)), p3_scale(p3_abs(r.c2), h.z));
+        *min = p3_sub(position, e);
+        *max = p3_add(position, e);
+        return;
+    }
+    case P3_SHAPE_CYLINDER: {
+        p3_vec3 u = p3_rotate(orientation, p3_v3(0.0f, 1.0f, 0.0f)), r = p3_abs(p3_scale(u, shape->half_height));
+        p3_vec3 e = p3_v3(r.x + shape->radius * sqrtf(p3_maxf(1.0f - u.x * u.x, 0.0f)),
+                          r.y + shape->radius * sqrtf(p3_maxf(1.0f - u.y * u.y, 0.0f)),
+                          r.z + shape->radius * sqrtf(p3_maxf(1.0f - u.z * u.z, 0.0f)));
         *min = p3_sub(position, e);
         *max = p3_add(position, e);
         return;
@@ -131,15 +143,33 @@ static p3_vec3 closest_on_triangle(p3_vec3 p, p3_vec3 a, p3_vec3 b, p3_vec3 c)
 }
 
 typedef struct {
-    int kind; /* 0 box (centred at the origin, half extents h), 1 triangle */
+    int kind; /* 0 box (centred at the origin, half extents h), 1 triangle, 2 cylinder (centred at the origin, axis Y,
+                 radius h.x, half height h.y) */
     p3_vec3 h, a, b, c;
 } convex_target;
+
+/* a solid cylinder about Y, centred at the origin */
+static p3_vec3 closest_on_cylinder(p3_vec3 p, float radius, float half_height)
+{
+    float y = p3_clampf(p.y, -half_height, half_height), d2 = p.x * p.x + p.z * p.z;
+    if (d2 <= radius * radius) return p3_v3(p.x, y, p.z);
+    float k = radius / sqrtf(d2);
+    return p3_v3(p.x * k, y, p.z * k);
+}
 
 static p3_vec3 closest_on_target(const convex_target *x, p3_vec3 p)
 {
     if (x->kind == 0)
         return p3_v3(p3_clampf(p.x, -x->h.x, x->h.x), p3_clampf(p.y, -x->h.y, x->h.y), p3_clampf(p.z, -x->h.z, x->h.z));
+    if (x->kind == 2) return closest_on_cylinder(p, x->h.x, x->h.y);
     return closest_on_triangle(p, x->a, x->b, x->c);
+}
+
+/* how far a box or cylinder target reaches along the unit direction l */
+static float target_extent(const convex_target *x, p3_vec3 l)
+{
+    if (x->kind == 2) return x->h.y * fabsf(l.y) + x->h.x * sqrtf(p3_maxf(1.0f - l.y * l.y, 0.0f));
+    return fabsf(x->h.x * l.x) + fabsf(x->h.y * l.y) + fabsf(x->h.z * l.z);
 }
 
 /* Closest points between a segment and a convex shape. The distance from p0 + (p1 - p0) t to a convex set is a
@@ -258,13 +288,14 @@ static int reduce_points(p3_vec3 *p, float *depth, int count, p3_vec3 normal)
 
 static void round_core(const p3_body *b, p3_vec3 *p0, p3_vec3 *p1, float *radius)
 {
+    p3_vec3 c = p3__shape_position(b);
     *radius = b->shape.radius;
     if (b->shape.type == P3_SHAPE_CAPSULE) {
         p3_vec3 axis = p3_rotate(b->orientation, p3_v3(0.0f, b->shape.half_height, 0.0f));
-        *p0 = p3_sub(b->position, axis);
-        *p1 = p3_add(b->position, axis);
+        *p0 = p3_sub(c, axis);
+        *p1 = p3_add(c, axis);
     } else {
-        *p0 = *p1 = b->position;
+        *p0 = *p1 = c;
     }
 }
 
@@ -318,9 +349,9 @@ static void collide_round_round(const p3_body *a, const p3_body *b, float margin
 }
 
 /*
- * A round shape (a) against a box (b, given as the target in its own frame) or a triangle (world frame). Works in
- * the target's frame; to_world turns its directions and points back. n_out of the manifold: from a to b.
- * one_sided: triangles push only towards their front (face normal tn).
+ * A round shape (a) against a box or a cylinder (b, given as the target in its own frame) or a triangle (world
+ * frame). Works in the target's frame; position and orientation turn its directions and points back. n_out of the
+ * manifold: from a to b. one_sided: triangles push only towards their front (face normal tn).
  */
 static void collide_round_convex(const p3_body *a, const p3_body *b, int sub, const convex_target *x, p3_vec3 p0,
                                  p3_vec3 p1, float r, p3_vec3 position, p3_quat orientation, p3_vec3 tn, float margin,
@@ -369,13 +400,24 @@ static void collide_round_convex(const p3_body *a, const p3_body *b, int sub, co
             cdepth[count++] = depth;
         }
     } else {
-        /* the core is inside the box: the axis of least penetration */
+        /* the core is inside the box or the cylinder: the axis of least penetration */
         p3_vec3 axes[6];
         int axis_count = 3;
         axes[0] = p3_v3(1.0f, 0.0f, 0.0f);
         axes[1] = p3_v3(0.0f, 1.0f, 0.0f);
         axes[2] = p3_v3(0.0f, 0.0f, 1.0f);
-        if (capsule) {
+        if (x->kind == 2) {
+            /* the cylinder's axis, and outwards from it towards the core */
+            axis_count = 1;
+            axes[0] = axes[1];
+            p3_vec3 from[3];
+            from[0] = p0; from[1] = p1; from[2] = p3_lerp(p0, p1, 0.5f);
+            for (int i = 0; i < (capsule ? 3 : 1); i++) {
+                p3_vec3 out_of = p3_v3(from[i].x, 0.0f, from[i].z);
+                if (p3_len2(out_of) > 1e-12f) axes[axis_count++] = p3_normalize(out_of);
+            }
+            if (axis_count == 1) axes[axis_count++] = p3_v3(1.0f, 0.0f, 0.0f);
+        } else if (capsule) {
             p3_vec3 dir = p3_sub(p1, p0);
             for (int i = 0; i < 3; i++) {
                 p3_vec3 c = p3_cross(dir, axes[i]);
@@ -383,10 +425,10 @@ static void collide_round_convex(const p3_body *a, const p3_body *b, int sub, co
             }
         }
         float best = FLT_MAX, best_extent = 0.0f;
-        nl = axes[1];
+        nl = axes[x->kind == 2 ? 0 : 1];
         for (int i = 0; i < axis_count; i++) {
             p3_vec3 l = axes[i];
-            float extent = fabsf(x->h.x * l.x) + fabsf(x->h.y * l.y) + fabsf(x->h.z * l.z);
+            float extent = target_extent(x, l);
             float s0 = p3_dot(p0, l), s1 = p3_dot(p1, l);
             float plus = extent + r - p3_minf(s0, s1), minus = p3_maxf(s0, s1) + extent + r;
             if (plus < best) { best = plus; nl = l; best_extent = extent; }
@@ -402,11 +444,11 @@ static void collide_round_convex(const p3_body *a, const p3_body *b, int sub, co
     }
     if (count == 0) return;
 
-    p3_vec3 n = p3_neg(x->kind == 0 ? p3_rotate(orientation, nl) : nl);
+    p3_vec3 n = p3_neg(x->kind != 1 ? p3_rotate(orientation, nl) : nl);
     p3_manifold *m = begin_manifold(out, a, b, sub, n);
     if (!m) return;
     for (int i = 0; i < count; i++) {
-        p3_vec3 w = x->kind == 0 ? p3_add(position, p3_rotate(orientation, cand[i])) : cand[i];
+        p3_vec3 w = x->kind != 1 ? p3_add(position, p3_rotate(orientation, cand[i])) : cand[i];
         add_point(m, w, cdepth[i]);
     }
 }
@@ -420,9 +462,25 @@ static void collide_round_box(const p3_body *a, const p3_body *b, float margin, 
     memset(&x, 0, sizeof x);
     x.kind = 0;
     x.h = b->shape.half_extents;
-    p0 = p3_unrotate(b->orientation, p3_sub(p0, b->position));
-    p1 = p3_unrotate(b->orientation, p3_sub(p1, b->position));
-    collide_round_convex(a, b, 0, &x, p0, p1, r, b->position, b->orientation, p3_v3_zero(), margin, out);
+    p3_vec3 c = p3__shape_position(b);
+    p0 = p3_unrotate(b->orientation, p3_sub(p0, c));
+    p1 = p3_unrotate(b->orientation, p3_sub(p1, c));
+    collide_round_convex(a, b, 0, &x, p0, p1, r, c, b->orientation, p3_v3_zero(), margin, out);
+}
+
+static void collide_round_cylinder(const p3_body *a, const p3_body *b, float margin, p3_manifold_list *out)
+{
+    p3_vec3 p0, p1;
+    float r;
+    round_core(a, &p0, &p1, &r);
+    convex_target x;
+    memset(&x, 0, sizeof x);
+    x.kind = 2;
+    x.h = p3_v3(b->shape.radius, b->shape.half_height, 0.0f);
+    p3_vec3 c = p3__shape_position(b);
+    p0 = p3_unrotate(b->orientation, p3_sub(p0, c));
+    p1 = p3_unrotate(b->orientation, p3_sub(p1, c));
+    collide_round_convex(a, b, 0, &x, p0, p1, r, c, b->orientation, p3_v3_zero(), margin, out);
 }
 
 /* ------------------------------------------------------------------------------------------------------------ */
@@ -646,9 +704,323 @@ static void collide_hulls(const p3_body *ba, const p3_body *bb, int sub, const h
 static void collide_box_box(const p3_body *a, const p3_body *b, float margin, p3_manifold_list *out)
 {
     hull ha, hb;
-    box_hull(&ha, a->position, a->orientation, a->shape.half_extents);
-    box_hull(&hb, b->position, b->orientation, b->shape.half_extents);
+    box_hull(&ha, p3__shape_position(a), a->orientation, a->shape.half_extents);
+    box_hull(&hb, p3__shape_position(b), b->orientation, b->shape.half_extents);
     collide_hulls(a, b, 0, &ha, &hb, margin, out);
+}
+
+/* ------------------------------------------------------------------------------------------------------------ */
+/* cylinders against boxes, triangles and cylinders                                                             */
+/* ------------------------------------------------------------------------------------------------------------ */
+
+#define MAX_AXES 64
+#define FEATURE_FACE 0.95f /* a face or a cap faces the axis at least this closely: its polygon */
+#define FEATURE_EDGE 0.1f  /* an edge or the side line is at most this far from square to it: its two ends */
+
+typedef struct {
+    int kind;      /* 0 box, 1 triangle (both in h), 2 cylinder */
+    hull h;
+    p3_vec3 c, u;  /* cylinder: centre and unit axis */
+    p3_quat q;     /* cylinder: its orientation */
+    float r, hh;   /* cylinder: radius and half height */
+} solid;
+
+static void cylinder_solid(solid *s, const p3_body *b)
+{
+    memset(s, 0, sizeof *s);
+    s->kind = 2;
+    s->c = p3__shape_position(b);
+    s->q = b->orientation;
+    s->u = p3_rotate(b->orientation, p3_v3(0.0f, 1.0f, 0.0f));
+    s->r = b->shape.radius;
+    s->hh = b->shape.half_height;
+}
+
+static void solid_project(const solid *s, p3_vec3 l, float *lo, float *hi)
+{
+    if (s->kind != 2) {
+        project(&s->h, l, lo, hi);
+        return;
+    }
+    float m = p3_dot(s->c, l), a = p3_dot(s->u, l);
+    float e = s->hh * fabsf(a) + s->r * sqrtf(p3_maxf(1.0f - a * a, 0.0f));
+    *lo = m - e;
+    *hi = m + e;
+}
+
+/* the unit direction square to the cylinder's axis towards d (any one when d is along the axis) */
+static p3_vec3 radial(const solid *s, p3_vec3 d)
+{
+    p3_vec3 r = p3_madd(d, s->u, -p3_dot(d, s->u));
+    if (p3_len2(r) < 1e-12f) return any_perpendicular(s->u);
+    return p3_normalize(r);
+}
+
+/* keeps the part of the segment p[0]..p[1] behind the plane dot(n, x) <= d; 0 when nothing is left */
+static int clip_segment(p3_vec3 *p, p3_vec3 n, float d)
+{
+    float d0 = p3_dot(n, p[0]) - d, d1 = p3_dot(n, p[1]) - d;
+    if (d0 > 0.0f && d1 > 0.0f) return 0;
+    if (d0 > 0.0f) p[0] = p3_lerp(p[0], p[1], d0 / (d0 - d1));
+    else if (d1 > 0.0f) p[1] = p3_lerp(p[0], p[1], d0 / (d0 - d1));
+    return 1;
+}
+
+/*
+ * The part of the solid furthest along the unit direction d: a polygon (a face, or a cap as an octagon with a corner
+ * furthest along d), two points (an edge, the side line) or one (a vertex, a point of the rim). plane: the outward
+ * normal of that part.
+ */
+static int solid_feature(const solid *s, p3_vec3 d, p3_vec3 *out, p3_vec3 *plane)
+{
+    if (s->kind == 2) {
+        static const float corner[8][2] = { { 1.0f, 0.0f }, { 0.70710678f, 0.70710678f }, { 0.0f, 1.0f },
+                                            { -0.70710678f, 0.70710678f }, { -1.0f, 0.0f }, { -0.70710678f, -0.70710678f },
+                                            { 0.0f, -1.0f }, { 0.70710678f, -0.70710678f } };
+        float a = p3_dot(s->u, d), sign = a < 0.0f ? -1.0f : 1.0f;
+        p3_vec3 rd = radial(s, d), end = p3_madd(s->c, s->u, sign * s->hh);
+        if (fabsf(a) >= FEATURE_FACE) {
+            p3_vec3 t = p3_cross(s->u, rd);
+            for (int i = 0; i < 8; i++)
+                out[i] = p3_add(end, p3_add(p3_scale(rd, s->r * corner[i][0]), p3_scale(t, s->r * corner[i][1])));
+            *plane = p3_scale(s->u, sign);
+            return 8;
+        }
+        p3_vec3 rim = p3_scale(rd, s->r);
+        if (fabsf(a) <= FEATURE_EDGE) {
+            out[0] = p3_add(p3_madd(s->c, s->u, -s->hh), rim);
+            out[1] = p3_add(p3_madd(s->c, s->u, s->hh), rim);
+            *plane = rd;
+            return 2;
+        }
+        out[0] = p3_add(end, rim);
+        *plane = d;
+        return 1;
+    }
+    const hull *h = &s->h;
+    int face = 0;
+    float most = -FLT_MAX;
+    for (int f = 0; f < h->face_count; f++) {
+        float x = p3_dot(h->face_normal[f], d);
+        if (x > most) { most = x; face = f; }
+    }
+    if (most >= FEATURE_FACE) {
+        for (int i = 0; i < h->face_size[face]; i++) out[i] = h->v[h->face[face][i]];
+        *plane = h->face_normal[face];
+        return h->face_size[face];
+    }
+    int v = 0;
+    most = -FLT_MAX;
+    for (int i = 0; i < h->vertex_count; i++) {
+        float x = p3_dot(h->v[i], d);
+        if (x > most) { most = x; v = i; }
+    }
+    /* an edge of that vertex nearly square to d */
+    int edge = -1;
+    float square = FEATURE_EDGE;
+    for (int e = 0; e < h->edge_count; e++) {
+        if (h->edge[e][0] != v && h->edge[e][1] != v) continue;
+        float x = fabsf(p3_dot(h->direction[h->edge_direction[e]], d));
+        if (x <= square) { square = x; edge = e; }
+    }
+    *plane = d;
+    if (edge >= 0) {
+        out[0] = h->v[h->edge[edge][0]];
+        out[1] = h->v[h->edge[edge][1]];
+        return 2;
+    }
+    out[0] = h->v[v];
+    return 1;
+}
+
+typedef struct {
+    p3_vec3 axis[MAX_AXES];
+    int count;
+} axis_list;
+
+static void add_axis(axis_list *l, p3_vec3 v)
+{
+    float l2 = p3_len2(v);
+    if (l2 < 1e-12f || l->count >= MAX_AXES) return;
+    l->axis[l->count++] = p3_scale(v, 1.0f / sqrtf(l2));
+}
+
+/* the overlap along l, the axis turned so that b is on its + side of a; 0 when they are further apart than margin */
+static int solid_axis(const solid *a, const solid *b, p3_vec3 l, float margin, float *depth, p3_vec3 *normal)
+{
+    float a0, a1, b0, b1;
+    solid_project(a, l, &a0, &a1);
+    solid_project(b, l, &b0, &b1);
+    float plus = a1 - b0, minus = b1 - a0;
+    if (plus < minus) { *depth = plus; *normal = l; }
+    else { *depth = minus; *normal = p3_neg(l); }
+    return *depth >= -margin;
+}
+
+/* the faces' normals, or the cylinder's axis */
+static void primary_axes(const solid *s, axis_list *l)
+{
+    if (s->kind == 2) {
+        add_axis(l, s->u);
+        return;
+    }
+    for (int f = 0; f < s->h.face_count; f += 2) add_axis(l, s->h.face_normal[f]); /* each face's opposite follows it */
+}
+
+/* a cylinder (c) against another solid (o): its side against their edges and vertices, or the other cylinder */
+static void cylinder_axes(const solid *c, const solid *o, axis_list *l)
+{
+    if (o->kind == 2) {
+        p3_vec3 pc, po;
+        float s, t;
+        add_axis(l, p3_cross(c->u, o->u));
+        closest_segments(p3_madd(c->c, c->u, -c->hh), p3_madd(c->c, c->u, c->hh), p3_madd(o->c, o->u, -o->hh),
+                         p3_madd(o->c, o->u, o->hh), &s, &t, &pc, &po);
+        p3_vec3 d = p3_sub(po, pc);
+        add_axis(l, d);
+        add_axis(l, p3_madd(d, c->u, -p3_dot(d, c->u)));
+        return;
+    }
+    const hull *h = &o->h;
+    for (int i = 0; i < h->direction_count; i++) add_axis(l, p3_cross(c->u, h->direction[i]));
+    for (int i = 0; i < h->vertex_count; i++) {
+        p3_vec3 d = p3_sub(h->v[i], c->c);
+        add_axis(l, p3_madd(d, c->u, -p3_dot(d, c->u)));
+    }
+}
+
+/* apart from each other: the closest points of each of the other's edges and the cylinder (its rim against an edge) */
+static void closest_axes(const solid *c, const solid *o, axis_list *l)
+{
+    if (o->kind == 2) return;
+    convex_target x;
+    memset(&x, 0, sizeof x);
+    x.kind = 2;
+    x.h = p3_v3(c->r, c->hh, 0.0f);
+    for (int e = 0; e < o->h.edge_count; e++) {
+        p3_vec3 p0 = p3_unrotate(c->q, p3_sub(o->h.v[o->h.edge[e][0]], c->c));
+        p3_vec3 p1 = p3_unrotate(c->q, p3_sub(o->h.v[o->h.edge[e][1]], c->c));
+        float t;
+        p3_vec3 on_edge, on_cylinder;
+        if (segment_closest(p0, p1, &x, &t, &on_edge, &on_cylinder) > 1e-10f)
+            add_axis(l, p3_rotate(c->q, p3_sub(on_edge, on_cylinder)));
+    }
+}
+
+/* two solids, at least one a cylinder; the normal of the manifold goes from a to b */
+static void collide_solids(const p3_body *ba, const p3_body *bb, int sub, const solid *a, const solid *b, float margin,
+                           p3_manifold_list *out)
+{
+    axis_list l;
+    l.count = 0;
+    primary_axes(a, &l);
+    primary_axes(b, &l);
+    int primary = l.count;
+    if (a->kind == 2) cylinder_axes(a, b, &l);
+    if (b->kind == 2) cylinder_axes(b, a, &l);
+
+    float best[2] = { FLT_MAX, FLT_MAX }, depth;
+    p3_vec3 normals[2] = { p3_v3(0.0f, 1.0f, 0.0f), p3_v3(0.0f, 1.0f, 0.0f) }, n;
+    for (int pass = 0; pass < 2; pass++) {
+        int first = pass ? l.count : 0;
+        if (pass) {
+            /* not apart along any of those: the closest points may still find a gap */
+            if (a->kind == 2) closest_axes(a, b, &l);
+            if (b->kind == 2) closest_axes(b, a, &l);
+        }
+        for (int i = first; i < l.count; i++) {
+            if (!solid_axis(a, b, l.axis[i], margin, &depth, &n)) return;
+            int k = i >= primary;
+            if (depth < best[k]) { best[k] = depth; normals[k] = n; }
+        }
+    }
+    /* the faces and the axes are preferred, so resting contacts do not flicker between features */
+    int other = best[1] < 0.95f * best[0] - 0.001f;
+    depth = best[other];
+    n = normals[other];
+
+    p3_vec3 fa[8], fb[8], plane_a, plane_b;
+    int na = solid_feature(a, n, fa, &plane_a), nb = solid_feature(b, p3_neg(n), fb, &plane_b);
+    p3_vec3 points[MAX_CLIP];
+    float depths[MAX_CLIP];
+    int count = 0;
+    if (na >= 2 && nb >= 2) {
+        int ref_a = na >= 3 || nb < 3; /* the polygon is the reference; between two lines a's */
+        const p3_vec3 *ref = ref_a ? fa : fb, *inc = ref_a ? fb : fa;
+        int rc = ref_a ? na : nb, pc = ref_a ? nb : na;
+        p3_vec3 rn = ref_a ? plane_a : plane_b;
+        p3_vec3 poly[MAX_CLIP], tmp[MAX_CLIP];
+        memcpy(poly, inc, sizeof(p3_vec3) * (size_t)pc);
+        if (rc >= 3) {
+            /* the incident part beside the reference polygon, looking along the normal */
+            p3_vec3 centre = p3_v3_zero();
+            for (int i = 0; i < rc; i++) centre = p3_add(centre, ref[i]);
+            centre = p3_scale(centre, 1.0f / (float)rc);
+            for (int i = 0; i < rc && pc > 0; i++) {
+                p3_vec3 p = ref[i], q = ref[(i + 1) % rc];
+                p3_vec3 side = p3_cross(p3_sub(q, p), n);
+                if (p3_len2(side) < 1e-12f) continue;
+                side = p3_normalize(side);
+                if (p3_dot(side, p3_sub(centre, p)) > 0.0f) side = p3_neg(side);
+                if (pc == 2) {
+                    if (!clip_segment(poly, side, p3_dot(side, p))) pc = 0;
+                } else {
+                    pc = clip_polygon(poly, pc, side, p3_dot(side, p), tmp);
+                    memcpy(poly, tmp, sizeof(p3_vec3) * (size_t)pc);
+                }
+            }
+        } else {
+            /* two lines: the part of the incident one beside the reference one */
+            p3_vec3 e = p3_sub(ref[1], ref[0]);
+            e = p3_madd(e, n, -p3_dot(e, n));
+            if (p3_len2(e) > 1e-12f && (!clip_segment(poly, p3_neg(e), p3_dot(p3_neg(e), ref[0])) ||
+                                        !clip_segment(poly, e, p3_dot(e, ref[1]))))
+                pc = 0;
+        }
+        float facing = p3_dot(n, rn);
+        if (fabsf(facing) < 0.1f) {
+            rn = ref_a ? n : p3_neg(n);
+            facing = ref_a ? 1.0f : -1.0f;
+        }
+        for (int i = 0; i < pc; i++) {
+            /* the reference surface is at poly[i] + n * t */
+            float t = -p3_dot(p3_sub(poly[i], ref[0]), rn) / facing, overlap = ref_a ? t : -t;
+            if (overlap < -margin) continue;
+            points[count] = p3_madd(poly[i], n, 0.5f * t);
+            depths[count++] = overlap;
+        }
+        if (count > 0) count = reduce_points(points, depths, count, n);
+    }
+    if (count == 0) {
+        /* one point: a's furthest along the normal, or b's when b's is a single one */
+        if (nb == 1 && na != 1) {
+            points[0] = p3_madd(fb[0], n, 0.5f * depth);
+        } else {
+            int k = 0;
+            for (int i = 1; i < na; i++)
+                if (p3_dot(fa[i], n) > p3_dot(fa[k], n)) k = i;
+            points[0] = p3_madd(fa[k], n, -0.5f * depth);
+        }
+        depths[0] = depth;
+        count = 1;
+    }
+    p3_manifold *m = begin_manifold(out, ba, bb, sub, n);
+    if (!m) return;
+    for (int i = 0; i < count; i++) add_point(m, points[i], depths[i]);
+}
+
+/* a box or a cylinder (a) against a cylinder (b) */
+static void collide_cylinder_pair(const p3_body *a, const p3_body *b, float margin, p3_manifold_list *out)
+{
+    solid sa, sb;
+    if (a->shape.type == P3_SHAPE_BOX) {
+        memset(&sa, 0, sizeof sa);
+        box_hull(&sa.h, p3__shape_position(a), a->orientation, a->shape.half_extents);
+    } else {
+        cylinder_solid(&sa, a);
+    }
+    cylinder_solid(&sb, b);
+    collide_solids(a, b, 0, &sa, &sb, margin, out);
 }
 
 /* ------------------------------------------------------------------------------------------------------------ */
@@ -678,12 +1050,13 @@ static void collide_with_mesh(const p3_body *a, const p3_body *b, float margin, 
                               int *scratch_capacity)
 {
     const p3_mesh *mesh = b->shape.mesh;
+    p3_vec3 mesh_position = p3__shape_position(b), a_position = p3__shape_position(a);
     /* a's bounds in the mesh's frame */
     p3_vec3 lo = p3_sub(a->aabb_min, p3_v3(margin, margin, margin)), hi = p3_add(a->aabb_max, p3_v3(margin, margin, margin));
     p3_vec3 qmin = p3_v3_zero(), qmax = p3_v3_zero();
     for (int i = 0; i < 8; i++) {
         p3_vec3 c = p3_v3(i & 1 ? hi.x : lo.x, i & 2 ? hi.y : lo.y, i & 4 ? hi.z : lo.z);
-        p3_vec3 l = p3_unrotate(b->orientation, p3_sub(c, b->position));
+        p3_vec3 l = p3_unrotate(b->orientation, p3_sub(c, mesh_position));
         if (i == 0) qmin = qmax = l;
         else { qmin = p3_min(qmin, l); qmax = p3_max(qmax, l); }
     }
@@ -700,34 +1073,44 @@ static void collide_with_mesh(const p3_body *a, const p3_body *b, float margin, 
     }
 
     hull ha;
-    p3_vec3 p0 = a->position, p1 = a->position;
+    solid sa;
+    p3_vec3 p0 = a_position, p1 = a_position;
     float r = 0.0f;
-    int box = a->shape.type == P3_SHAPE_BOX;
-    if (box) box_hull(&ha, a->position, a->orientation, a->shape.half_extents);
+    int box = a->shape.type == P3_SHAPE_BOX, cylinder = a->shape.type == P3_SHAPE_CYLINDER;
+    if (box) box_hull(&ha, a_position, a->orientation, a->shape.half_extents);
+    else if (cylinder) cylinder_solid(&sa, a);
     else round_core(a, &p0, &p1, &r);
 
     int first = out->count;
     for (int k = 0; k < found; k++) {
         int tri = (*scratch)[k], number = mesh->source[tri];
         const int *idx = &mesh->triangles[tri * 3];
-        p3_vec3 v0 = p3_add(b->position, p3_rotate(b->orientation, mesh->vertices[idx[0]]));
-        p3_vec3 v1 = p3_add(b->position, p3_rotate(b->orientation, mesh->vertices[idx[1]]));
-        p3_vec3 v2 = p3_add(b->position, p3_rotate(b->orientation, mesh->vertices[idx[2]]));
+        p3_vec3 v0 = p3_add(mesh_position, p3_rotate(b->orientation, mesh->vertices[idx[0]]));
+        p3_vec3 v1 = p3_add(mesh_position, p3_rotate(b->orientation, mesh->vertices[idx[1]]));
+        p3_vec3 v2 = p3_add(mesh_position, p3_rotate(b->orientation, mesh->vertices[idx[2]]));
         p3_vec3 tn = p3_rotate(b->orientation, mesh->normals[tri]);
         int before = out->count;
-        if (box) {
-            if (p3_dot(p3_sub(a->position, v0), tn) < 0.0f) continue; /* behind the triangle */
-            hull ht;
-            triangle_hull(&ht, v0, v1, v2, tn);
-            collide_hulls(a, b, number, &ha, &ht, margin, out);
-            /* never push the box through the back of the triangle */
+        if (box || cylinder) {
+            if (p3_dot(p3_sub(a_position, v0), tn) < 0.0f) continue; /* behind the triangle */
+            if (box) {
+                hull ht;
+                triangle_hull(&ht, v0, v1, v2, tn);
+                collide_hulls(a, b, number, &ha, &ht, margin, out);
+            } else {
+                solid st;
+                memset(&st, 0, sizeof st);
+                st.kind = 1;
+                triangle_hull(&st.h, v0, v1, v2, tn);
+                collide_solids(a, b, number, &sa, &st, margin, out);
+            }
+            /* never push the box or the cylinder through the back of the triangle */
             if (out->count > before && p3_dot(out->items[out->count - 1].normal, tn) > 0.0f) out->count--;
         } else {
             convex_target x;
             memset(&x, 0, sizeof x);
             x.kind = 1;
             x.a = v0; x.b = v1; x.c = v2;
-            collide_round_convex(a, b, number, &x, p0, p1, r, b->position, b->orientation, tn, margin, out);
+            collide_round_convex(a, b, number, &x, p0, p1, r, mesh_position, b->orientation, tn, margin, out);
         }
         if (out->count > before && before > first) drop_duplicates(out, first);
     }
@@ -743,6 +1126,11 @@ void p3__collide(const p3_body *a, const p3_body *b, float margin, p3_manifold_l
     p3_shape_type ta = a->shape.type, tb = b->shape.type;
     if (tb == P3_SHAPE_MESH) {
         if (ta != P3_SHAPE_MESH) collide_with_mesh(a, b, margin, out, scratch, scratch_capacity);
+        return;
+    }
+    if (tb == P3_SHAPE_CYLINDER) {
+        if (ta <= P3_SHAPE_CAPSULE) collide_round_cylinder(a, b, margin, out);
+        else collide_cylinder_pair(a, b, margin, out);
         return;
     }
     if (tb == P3_SHAPE_BOX) {

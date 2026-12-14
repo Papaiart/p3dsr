@@ -99,7 +99,7 @@ void p3__vehicle_sense(p3_world *world, p3_vehicle *v)
         p3_vec3 mount = p3_body_to_world(c, w->position);
         p3_raycast_hit hit;
         float reach = p3_maxf(w->rest_length, 0.0f) + w->radius;
-        if (!p3_world_raycast(world, mount, down, reach, c, &hit)) {
+        if (!p3__world_raycast(world, mount, down, reach, c, c->mask, c->layer, &hit)) {
             clear_contact(w);
             w->suspension_length = p3_maxf(w->rest_length, 0.0f);
             continue;

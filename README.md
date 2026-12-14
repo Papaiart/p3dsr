@@ -10,7 +10,7 @@ ramp with four balls and a tower of planks](docs/images/hero.png)
 joints and a car in the scene a physics step takes 0.77 ms on average on one core of a desktop CPU. Rendered by
 `p3dsr_demo --readme` ([demo/main.c](demo/main.c)).*
 
-P3DSR simulates spheres, capsules and boxes that fall, roll, slide, stack and bounce, against each other and
+P3DSR simulates spheres, capsules, boxes and cylinders that fall, roll, slide, stack and bounce, against each other and
 against triangle meshes, joins them with ball, hinge, slider, fixed and distance joints, and drives cars on ray
 cast wheels. It needs only the C standard library, keeps no global state, and the same scene stepped
 the same way gives the same result bit for bit, on every platform: its sine, cosine and arctangent are its own,
@@ -22,10 +22,13 @@ are compiled and run, and figures of scenes P3DSR simulated and R3DSR drew.
 
 ## Features
 
-- Shapes: **sphere**, **capsule**, **box** and **triangle mesh** (static or kinematic, with a bounding volume
-  hierarchy; one-sided, so nothing gets stuck behind it)
-- Contacts for every pair of sphere, capsule and box, and for each of them against a mesh, in manifolds of up to
-  4 points: boxes stand flat on boxes and on triangles, capsules lie flat
+- Shapes: **sphere**, **capsule**, **box**, **cylinder** and **triangle mesh** (static or kinematic, with a
+  bounding volume hierarchy; one-sided, so nothing gets stuck behind it); a shape may sit off the body's centre of
+  mass, which keeps a car low on its wheels
+- Contacts for every pair of sphere, capsule, box and cylinder, and for each of them against a mesh, in manifolds
+  of up to 4 points: boxes stand flat on boxes and on triangles, capsules lie flat, cylinders stand on their ends
+  and roll on their sides
+- Collision layers and masks, and sensors: bodies that find what overlaps them and push nothing
 - A sequential impulse solver with warm starting, a circular friction cone, restitution and rolling resistance
 - Stable stacks: the push-out of overlapping bodies is taken back out of their velocities after it moved them
 - Speculative contacts as far out as a body can move in one substep, so fast bodies do not go through thin walls
@@ -34,7 +37,8 @@ are compiled and run, and figures of scenes P3DSR simulated and R3DSR drew.
   friction, between two bodies or a body and the world
 - Vehicles: ray cast wheels with a spring and damper, tyres that grip inside a friction circle and give sideways
   with their slip angle, wheels that spin with their own inertia, drive torque, brakes and steering
-- Static, kinematic and dynamic bodies; forces, impulses, ray casts, and rotation locked about chosen axes (characters)
+- Static, kinematic and dynamic bodies; forces, impulses, ray casts (all layers or a mask's), and rotation locked
+  about chosen axes (characters)
 - A mesh takes positions with any stride and 16- or 32-bit indices, so a renderer's vertex array goes in as it is
 
 | Contact points while the pyramid falls (red touching, yellow speculative) | Six seconds later: the bodies that sleep are darker |
@@ -113,6 +117,7 @@ every body to feel it.
 | Sphere | `p3_sphere(radius)` | |
 | Capsule | `p3_capsule(radius, half_height)` | The core segment runs along local Y, the caps add the radius at each end |
 | Box | `p3_box(half_extents)` | |
+| Cylinder | `p3_cylinder(radius, half_height)` | Its axis is local Y; flat ends to stand on, a round side to roll on |
 | Mesh | `p3_mesh_shape(mesh)` | Static or kinematic bodies only; the mesh is shared and must outlive them |
 
 | Body type | Moves | Pushed by contacts |
@@ -124,6 +129,26 @@ every body to feel it.
 Mass and inertia come from the shape and `density`. Two bodies in contact use the geometric mean of their
 frictions and the larger of their restitutions and rolling resistances. Bodies are kept in an array of
 `max_bodies` made with the world, so a body's address stays the same until it is destroyed.
+
+A body's position is its centre of mass, the point it turns about, and the shape is centred there unless
+`shape.center` moves it. `p3_world_set_center_of_mass(world, body, com)` moves the centre of mass of a dynamic body
+to `com`, given from the shape's centre in the shape's axes: the shape, its joints' anchors and its wheels stay where
+they are, the mass and the moments stay as they were. `p3_body_shape_position` says where the shape is, for drawing
+it. A tall box with its centre of mass near its bottom stands up again when it is tipped; a small car with its centre
+low stays on its wheels.
+
+## Layers and sensors
+
+Every body is on a `layer` (bits, 1 by default) and has a `mask` of the layers it collides with (`P3_ALL_LAYERS`
+by default); two bodies collide when each one's layer is in the other's mask. `p3_body_set_filter` changes them
+later, and whatever rested on the body wakes up, in case it now falls through. `p3_world_raycast_mask` looks only at
+the bodies on a layer its mask lets through: a camera that stops at walls but not at the player or the things on the
+floor. A vehicle's wheels touch what its chassis collides with.
+
+A `sensor` (in the body's definition, or `p3_body_set_sensor`) pushes nothing and nothing pushes it, and rays go
+through it; it still finds what overlaps it, and `p3_world_manifolds` gives those as manifolds with `sensor` set: a
+trap, an item to pick up, the edge of a room. A sensor looks at kinematic and awake dynamic bodies, so a body that
+falls asleep in it drops out of its manifolds until it moves again.
 
 ## Locking rotation
 
@@ -281,6 +306,13 @@ found on both sides of an edge) are kept once.
   a convex function along the core, so a golden-section search finds the closest points. A capsule's two ends are
   added as points of their own when they touch too, so it lies flat. A core already inside a box comes out along
   the axis of least penetration.
+- **A cylinder against a sphere or a capsule** is the round shape against a convex one, as above.
+- **A cylinder against a box, a triangle or a cylinder**: the separating axis test over the faces' normals, the
+  cylinders' axes, the cross products of the axes and the edges, the directions from the axis to the vertices, and,
+  when that finds no gap, the closest points between each edge and the cylinder (a rim against an edge). Along the
+  axis it chooses, each side gives the part that faces the other: a face, a cylinder's cap (an octagon with a corner
+  where it reaches furthest), its side line or one point of its rim, an edge or a vertex. The one with more points
+  is clipped against the other, as below; a single point is the contact by itself.
 - **A box against a box or a triangle**: the separating axis test over the face normals and the cross products of
   the edges. Faces are preferred over edges unless an edge is clearly better, so resting contacts do not flicker.
   The most anti-parallel face of the other shape is clipped against the side planes of the reference face, and
@@ -325,8 +357,8 @@ if (p3_world_raycast(world, eye, direction, 100.0f, NULL, &hit))
     pick(hit.body, hit.point, hit.normal, hit.distance);   /* hit.triangle for a mesh */
 ```
 
-Rays test the bodies' bounds first, then the shape: spheres, capsules (cylinder and caps) and boxes exactly,
-meshes through their hierarchy. `p3_body_raycast` tests a single body. The demo picks bodies up this way.
+Rays test the bodies' bounds first, then the shape: spheres, capsules (cylinder and caps), boxes and cylinders
+exactly, meshes through their hierarchy. They go through sensors. `p3_body_raycast` tests a single body. The demo picks bodies up this way.
 
 ## Demo
 
@@ -365,7 +397,7 @@ A video made from them is smooth however fast the computer is, for example with
 
 ## Tests
 
-`ctest` runs one program of 46 tests. Where physics has a formula, the engine is held to it: a sphere rolls
+`ctest` runs one program of 54 tests. Where physics has a formula, the engine is held to it: a sphere rolls
 down a mesh ramp at 5/7 g sin θ, a box slides at g (sin θ - μ cos θ) and stays put when μ > tan θ, a ball bounces
 back to e² of its height, equal masses swap velocities in an elastic collision with the momentum kept, rolling
 resistance stops a ball where it should. The others check resting heights on boxes and across the seams of a
@@ -395,13 +427,24 @@ Ackermann steering turns it at speed / R, that at 20 m/s no tyre turns it harder
 a bumpy terrain mesh, that it sleeps and wakes (with the platform it is parked on, too), and that it falls when
 the platform is destroyed. Changing the gravity wakes a ball asleep on the ground, and it rises at the new g.
 
-The last test holds P3DSR's own sine, cosine and arctangent to the C library's, in double precision and rounded to
+A test holds P3DSR's own sine, cosine and arctangent to the C library's, in double precision and rounded to
 float: within one unit in the last place over 23 turns each way and every direction of a circle, exact at 0, π/2,
 π/4 and π.
 
+Cylinders: one lying on a mesh ramp rolls down at 2/3 g sin θ, standing and lying ones rest at their height and
+sleep, a tall one tipped by 25° falls on its side, and they stack on cylinders, boxes and a mesh, with a sphere and a
+capsule on them; rays hit their sides, ends and rims exactly. Layers and masks let bodies through the ground and
+rays through it, a sphere asleep on the ground falls when its mask drops the ground, and a car's wheels stop
+touching it. A sensor sees a ball while the ball falls through it, without changing its fall by a bit, and a box
+asleep on a shelf falls through when the shelf becomes a sensor. A tall box tipped by 25° falls over, and stands up
+again with its centre of mass moved near its bottom; moving the centre leaves the wheels and a joint's anchor where
+they were.
+
 ## Limits
 
-No mesh against mesh (meshes are static or kinematic), one shape per body (no compounds), joints only between
+No mesh against mesh (meshes are static or kinematic), one shape per body (no compounds; moving the centre
+of mass keeps the moments of inertia as they were), a cylinder's rim against an edge only as close as the
+axes tried find it, joints only between
 pairs of bodies (no motors on a ball joint, no cone or twist limits), and nothing continuous for fast rotation
 beyond the speculative margin. A vehicle's wheels are rays: they touch the ground under their centres only, so
 they go through walls and miss a kerb until it is under them; keep the chassis' shape around them.

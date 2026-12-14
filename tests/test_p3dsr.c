@@ -1,8 +1,8 @@
 /*
  * P3DSR tests: resting contacts, stacking, rolling and sliding against analytic results, restitution, momentum,
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
- * meshes, tunnelling, ray casts, sleeping, kinematic bodies, determinism, rotation locks, joints and vehicles, and
- * P3DSR's own sine, cosine and arctangent.
+ * meshes, tunnelling, ray casts, sleeping, kinematic bodies, determinism, rotation locks, joints and vehicles,
+ * P3DSR's own sine, cosine and arctangent, cylinders, collision layers, sensors and the centre of mass.
  */
 #include "p3dsr.h"
 
@@ -1510,6 +1510,277 @@ static void test_trig(void)
     CHECK(p3_atan2(zero / zero, 1.0f) != p3_atan2(zero / zero, 1.0f), "atan2 of NaN");
 }
 
+/* ---- cylinders ------------------------------------------------------------------------------------------------ */
+
+static p3_quat lying_x(void) { return p3_q_axis_angle(p3_v3(0.0f, 0.0f, 1.0f), 90.0f * DEG); } /* local Y along X */
+
+static void test_cylinder_stands_and_lies(void)
+{
+    p3_world *w = new_world();
+    ground(w);
+    p3_body *up = add(w, P3_DYNAMIC, p3_cylinder(0.3f, 0.5f), p3_v3(0.0f, 2.0f, 0.0f), p3_q_identity());
+    p3_body *side = add(w, P3_DYNAMIC, p3_cylinder(0.3f, 0.5f), p3_v3(3.0f, 2.0f, 0.0f), lying_x());
+    run(w, 3.0f);
+    CHECK(fabsf(up->position.y - 0.5f) < 0.01f && axis_y(up).y > 0.999f, "standing cylinder at %.4f, axis y %.4f",
+          up->position.y, axis_y(up).y);
+    CHECK(fabsf(side->position.y - 0.3f) < 0.01f && fabsf(axis_y(side).y) < 0.01f, "lying cylinder at %.4f, axis y %.4f",
+          side->position.y, axis_y(side).y);
+    CHECK(fabsf(side->position.x - 3.0f) < 0.02f && fabsf(side->position.z) < 0.02f, "lying cylinder rolled away to %.3f, %.3f",
+          side->position.x, side->position.z);
+    run(w, 2.0f);
+    CHECK(!up->awake && !side->awake, "both should sleep (%d, %d)", up->awake, side->awake);
+    p3_world_destroy(w);
+}
+
+static void test_cylinder_rolls_down_ramp(void)
+{
+    const float slope = 20.0f * DEG, r = 0.3f;
+    p3_mesh *mesh = plane_mesh(16, 30.0f, slope);
+    p3_world *w = new_world();
+    p3_body_def bd = p3_body_def_default();
+    bd.type = P3_STATIC;
+    bd.shape = p3_mesh_shape(mesh);
+    p3_world_create_body(w, &bd);
+    /* lying across the slope (its axis along Z), its side one radius above the ramp */
+    p3_vec3 n = p3_v3(sinf(slope), cosf(slope), 0.0f);
+    p3_body *c = add(w, P3_DYNAMIC, p3_cylinder(r, 0.5f), p3_scale(n, r), p3_q_axis_angle(p3_v3(1.0f, 0.0f, 0.0f), 90.0f * DEG));
+    c->linear_damping = c->angular_damping = 0.0f;
+    p3_vec3 start = c->position;
+    run(w, 1.0f);
+    float travelled = p3_len(p3_sub(c->position, start));
+    float expected = 0.5f * (2.0f / 3.0f) * 9.81f * sinf(slope);
+    CHECK(fabsf(travelled - expected) < 0.08f * expected, "rolled %.3f m in 1 s, expected %.3f (2/3 g sin)", travelled, expected);
+    CHECK(fabsf(p3_dot(c->position, n) - r) < 0.02f, "cylinder left the ramp surface: %.3f", p3_dot(c->position, n));
+    CHECK(fabsf(axis_y(c).z) > 0.995f, "cylinder turned off its rolling axis: %.4f", axis_y(c).z);
+    p3_world_destroy(w);
+    p3_mesh_destroy(mesh);
+}
+
+static void test_cylinder_falls_over(void)
+{
+    p3_world *w = new_world();
+    ground(w);
+    p3_quat tilt = p3_q_axis_angle(p3_v3(0.0f, 0.0f, 1.0f), 25.0f * DEG);
+    p3_body *c = add(w, P3_DYNAMIC, p3_cylinder(0.2f, 0.8f), p3_v3(0.0f, 0.9f, 0.0f), tilt);
+    run(w, 5.0f);
+    CHECK(fabsf(axis_y(c).y) < 0.02f && fabsf(c->position.y - 0.2f) < 0.01f, "tall cylinder should lie down: axis y %.3f, height %.3f",
+          axis_y(c).y, c->position.y);
+    p3_world_destroy(w);
+}
+
+static void test_cylinder_pairs(void)
+{
+    p3_mesh *mesh = plane_mesh(8, 20.0f, 0.0f);
+    p3_world *w = new_world();
+    ground(w);
+    p3_body_def bd = p3_body_def_default();
+    bd.type = P3_STATIC;
+    bd.shape = p3_mesh_shape(mesh);
+    bd.position = p3_v3(20.0f, 0.0f, 0.0f);
+    p3_world_create_body(w, &bd);
+    /* a cylinder on a cylinder, a sphere on a cylinder, a cylinder on a box, a capsule across a lying cylinder */
+    p3_body *low = add(w, P3_DYNAMIC, p3_cylinder(0.4f, 0.5f), p3_v3(0.0f, 0.6f, 0.0f), p3_q_identity());
+    p3_body *high = add(w, P3_DYNAMIC, p3_cylinder(0.3f, 0.5f), p3_v3(0.0f, 1.7f, 0.0f), p3_q_identity());
+    p3_body *drum = add(w, P3_DYNAMIC, p3_cylinder(0.4f, 0.3f), p3_v3(3.0f, 0.4f, 0.0f), p3_q_identity());
+    p3_body *ball = add(w, P3_DYNAMIC, p3_sphere(0.25f), p3_v3(3.0f, 1.5f, 0.0f), p3_q_identity());
+    p3_body *box = add(w, P3_DYNAMIC, p3_box(p3_v3(0.5f, 0.5f, 0.5f)), p3_v3(-3.0f, 0.6f, 0.0f), p3_q_identity());
+    p3_body *top = add(w, P3_DYNAMIC, p3_cylinder(0.3f, 0.4f), p3_v3(-3.0f, 1.6f, 0.0f), p3_q_identity());
+    p3_body *on_mesh = add(w, P3_DYNAMIC, p3_cylinder(0.3f, 0.5f), p3_v3(20.5f, 1.0f, 0.5f), p3_q_identity());
+    p3_body *log = add(w, P3_DYNAMIC, p3_cylinder(0.3f, 1.0f), p3_v3(0.0f, 0.4f, 4.0f), lying_x());
+    p3_body *cap = add(w, P3_DYNAMIC, p3_capsule(0.2f, 0.4f), p3_v3(0.0f, 1.2f, 4.0f), p3_q_axis_angle(p3_v3(1.0f, 0.0f, 0.0f), 90.0f * DEG));
+    run(w, 4.0f);
+    CHECK(fabsf(low->position.y - 0.5f) < 0.01f && fabsf(high->position.y - 1.5f) < 0.02f, "cylinder stack at %.3f, %.3f",
+          low->position.y, high->position.y);
+    CHECK(fabsf(ball->position.y - 0.85f) < 0.02f, "sphere on a cylinder at %.3f, expected 0.85", ball->position.y);
+    CHECK(fabsf(top->position.y - 1.4f) < 0.02f, "cylinder on a box at %.3f, expected 1.4", top->position.y);
+    CHECK(fabsf(on_mesh->position.y - 0.5f) < 0.01f && axis_y(on_mesh).y > 0.999f, "cylinder on a mesh at %.3f", on_mesh->position.y);
+    CHECK(fabsf(log->position.y - 0.3f) < 0.01f && fabsf(cap->position.y - 0.8f) < 0.03f, "capsule on a log at %.3f, log at %.3f",
+          cap->position.y, log->position.y);
+    CHECK(fabsf(drum->position.y - 0.3f) < 0.01f && fabsf(box->position.y - 0.5f) < 0.01f, "drum %.3f, box %.3f",
+          drum->position.y, box->position.y);
+    p3_world_destroy(w);
+    p3_mesh_destroy(mesh);
+}
+
+static void test_cylinder_raycast(void)
+{
+    p3_world *w = new_world();
+    p3_body *c = add(w, P3_STATIC, p3_cylinder(0.3f, 0.5f), p3_v3(6.0f, 1.0f, 0.0f), p3_q_identity());
+    p3_body *tilted = add(w, P3_STATIC, p3_cylinder(0.3f, 0.5f), p3_v3(-6.0f, 1.0f, 0.0f), lying_x());
+    p3_raycast_hit hit;
+    int ok = p3_world_raycast(w, p3_v3(6.0f, 1.2f, -5.0f), p3_v3(0.0f, 0.0f, 1.0f), 100.0f, NULL, &hit);
+    CHECK(ok && hit.body == c && fabsf(hit.distance - 4.7f) < 1e-3f && hit.normal.z < -0.999f, "side ray: dist %.4f",
+          ok ? hit.distance : 0.0f);
+    ok = p3_world_raycast(w, p3_v3(6.1f, 5.0f, 0.1f), p3_v3(0.0f, -1.0f, 0.0f), 100.0f, NULL, &hit);
+    CHECK(ok && hit.body == c && fabsf(hit.distance - 3.5f) < 1e-3f && hit.normal.y > 0.999f, "cap ray: dist %.4f",
+          ok ? hit.distance : 0.0f);
+    ok = p3_world_raycast(w, p3_v3(6.29f, 5.0f, 0.29f), p3_v3(0.0f, -1.0f, 0.0f), 100.0f, NULL, &hit);
+    CHECK(!ok, "a ray past the rim should miss");
+    ok = p3_world_raycast(w, p3_v3(6.0f, 1.0f, 0.0f), p3_v3(0.0f, 1.0f, 0.0f), 100.0f, NULL, &hit);
+    CHECK(!ok, "a ray from inside should miss");
+    ok = p3_world_raycast(w, p3_v3(-10.0f, 1.0f, 0.0f), p3_v3(1.0f, 0.0f, 0.0f), 100.0f, NULL, &hit);
+    CHECK(ok && hit.body == tilted && fabsf(hit.distance - 3.5f) < 1e-3f && hit.normal.x < -0.999f, "end of a lying one: dist %.4f",
+          ok ? hit.distance : 0.0f);
+    p3_world_destroy(w);
+}
+
+/* ---- filtering, sensors, centre of mass ------------------------------------------------------------------------ */
+
+static void test_layers(void)
+{
+    p3_world *w = new_world();
+    p3_body *g = ground(w);
+    p3_body_set_filter(g, 2, P3_ALL_LAYERS);
+    p3_body *stays = add(w, P3_DYNAMIC, p3_sphere(0.5f), p3_v3(0.0f, 1.0f, 0.0f), p3_q_identity());
+    p3_body *through = add(w, P3_DYNAMIC, p3_sphere(0.5f), p3_v3(2.0f, 1.0f, 0.0f), p3_q_identity());
+    p3_body_set_filter(through, 1, 1);                     /* collides with layer 1 only */
+    p3_body *unwanted = add(w, P3_DYNAMIC, p3_sphere(0.5f), p3_v3(4.0f, 1.0f, 0.0f), p3_q_identity());
+    p3_body_set_filter(unwanted, 4, P3_ALL_LAYERS);        /* the ground's mask lets it through, but ... */
+    p3_body_set_filter(g, 2, ~4u);                         /* ... not any more */
+    p3_body *later = add(w, P3_DYNAMIC, p3_sphere(0.5f), p3_v3(6.0f, 1.0f, 0.0f), p3_q_identity());
+    run(w, 3.0f);
+    CHECK(fabsf(stays->position.y - 0.5f) < 0.02f, "sphere on the ground at %.3f", stays->position.y);
+    CHECK(through->position.y < -5.0f && unwanted->position.y < -5.0f, "masked out spheres at %.1f, %.1f, should fall",
+          through->position.y, unwanted->position.y);
+    CHECK(fabsf(later->position.y - 0.5f) < 0.02f && !later->awake, "the last sphere should rest and sleep (%d)", later->awake);
+    p3_body_set_filter(later, 1, 1);                       /* asleep on the ground: it must wake up and fall */
+    run(w, 1.0f);
+    CHECK(later->position.y < 0.0f, "a sphere whose mask lost the ground stays at %.3f", later->position.y);
+
+    p3_raycast_hit hit;
+    int ok = p3_world_raycast_mask(w, p3_v3(0.0f, 5.0f, 0.0f), p3_v3(0.0f, -1.0f, 0.0f), 10.0f, NULL, 2, &hit);
+    CHECK(ok && hit.body == g, "a ray with the ground's layer should hit it");
+    ok = p3_world_raycast_mask(w, p3_v3(0.0f, 5.0f, 0.0f), p3_v3(0.0f, -1.0f, 0.0f), 10.0f, NULL, 1, &hit);
+    CHECK(ok && hit.body == stays, "a ray with layer 1 should hit the sphere only");
+    ok = p3_world_raycast_mask(w, p3_v3(1.0f, 5.0f, 0.0f), p3_v3(0.0f, -1.0f, 0.0f), 10.0f, NULL, 1, &hit);
+    CHECK(!ok, "a ray with layer 1 should go through the ground");
+
+    /* wheels touch what the chassis collides with */
+    p3_body *chassis = add(w, P3_DYNAMIC, p3_box(p3_v3(1.0f, 0.2f, 2.0f)), p3_v3(10.0f, 0.6f, 0.0f), p3_q_identity());
+    p3_vehicle_def vd = p3_vehicle_def_default();
+    vd.chassis = chassis;
+    vd.wheel_count = 4;
+    for (int i = 0; i < 4; i++) {
+        vd.wheels[i] = p3_wheel_def_default();
+        vd.wheels[i].position = p3_v3(i & 1 ? 0.9f : -0.9f, 0.0f, i & 2 ? 1.5f : -1.5f);
+    }
+    p3_vehicle *v = p3_world_create_vehicle(w, &vd);
+    p3_world_step(w, DT);
+    int touching = 0;
+    for (int i = 0; i < 4; i++) touching += v->wheels[i].contact;
+    CHECK(touching == 4, "the car's wheels should stand on the ground (%d)", touching);
+    p3_body_set_filter(chassis, 1, 1);
+    p3_world_step(w, DT);
+    touching = 0;
+    for (int i = 0; i < 4; i++) touching += v->wheels[i].contact;
+    CHECK(touching == 0, "the wheels of a car whose mask lost the ground still touch it (%d)", touching);
+    /* and the other way: the ground's mask must have the chassis's layer */
+    p3_body_set_filter(chassis, 1, P3_ALL_LAYERS);
+    p3_body_set_filter(g, 2, P3_ALL_LAYERS & ~1u);
+    p3_world_step(w, DT);
+    touching = 0;
+    for (int i = 0; i < 4; i++) touching += v->wheels[i].contact;
+    CHECK(touching == 0, "the wheels touch a ground whose mask leaves the car's layer out (%d)", touching);
+    p3_body_set_filter(g, 2, P3_ALL_LAYERS);
+    p3_world_step(w, DT);
+    touching = 0;
+    for (int i = 0; i < 4; i++) touching += v->wheels[i].contact;
+    CHECK(touching == 4, "the wheels should find the ground again (%d)", touching);
+    p3_world_destroy(w);
+}
+
+static int sensor_sees(p3_world *w, const p3_body *sensor, const p3_body *other)
+{
+    int count;
+    const p3_manifold *m = p3_world_manifolds(w, &count);
+    for (int i = 0; i < count; i++)
+        if (m[i].sensor && ((m[i].a == sensor && m[i].b == other) || (m[i].b == sensor && m[i].a == other))) return 1;
+    return 0;
+}
+
+static void test_sensor(void)
+{
+    p3_world *w = new_world(), *plain = new_world();
+    ground(w);
+    ground(plain);
+    p3_body_def bd = p3_body_def_default();
+    bd.type = P3_STATIC;
+    bd.shape = p3_box(p3_v3(1.0f, 1.0f, 1.0f));
+    bd.position = p3_v3(0.0f, 2.0f, 0.0f);
+    bd.sensor = 1;
+    p3_body *zone = p3_world_create_body(w, &bd);
+    p3_body *ball = add(w, P3_DYNAMIC, p3_sphere(0.5f), p3_v3(0.0f, 5.0f, 0.0f), p3_q_identity());
+    p3_body *twin = add(plain, P3_DYNAMIC, p3_sphere(0.5f), p3_v3(0.0f, 5.0f, 0.0f), p3_q_identity());
+    int seen = 0, before = 0, same = 1;
+    for (int i = 0; i < 120; i++) {
+        p3_world_step(w, DT);
+        p3_world_step(plain, DT);
+        int in = ball->position.y - 0.5f <= 3.0f && ball->position.y + 0.5f >= 1.0f;
+        int sees = sensor_sees(w, zone, ball);
+        if (sees) seen++;
+        if (sees != in && fabsf(ball->position.y - 3.5f) > 0.2f && fabsf(ball->position.y - 0.5f) > 0.2f) before++;
+        same &= ball->position.y == twin->position.y;
+    }
+    CHECK(seen > 5 && before == 0, "the sensor saw the falling ball in %d steps, %d of them wrong", seen, before);
+    CHECK(same, "a sensor must not change how the ball falls");
+    CHECK(fabsf(ball->position.y - 0.5f) < 0.02f, "the ball should land on the ground, not on the sensor: %.3f", ball->position.y);
+    p3_raycast_hit hit;
+    int ok = p3_world_raycast(w, p3_v3(0.0f, 5.0f, 0.0f), p3_v3(0.0f, -1.0f, 0.0f), 10.0f, NULL, &hit);
+    CHECK(ok && hit.body == ball, "a ray should go through the sensor");
+
+    /* a box someone stands on turns into a sensor: they fall through */
+    p3_body *shelf = add(w, P3_STATIC, p3_box(p3_v3(1.0f, 0.1f, 1.0f)), p3_v3(5.0f, 2.0f, 0.0f), p3_q_identity());
+    p3_body *on = add(w, P3_DYNAMIC, p3_box(p3_v3(0.3f, 0.3f, 0.3f)), p3_v3(5.0f, 2.45f, 0.0f), p3_q_identity());
+    run(w, 3.0f);
+    CHECK(fabsf(on->position.y - 2.4f) < 0.02f && !on->awake, "the box should rest on the shelf (%.3f)", on->position.y);
+    p3_body_set_sensor(shelf, 1);
+    run(w, 2.0f);
+    CHECK(fabsf(on->position.y - 0.3f) < 0.02f, "the box should fall through the sensor shelf: %.3f", on->position.y);
+    p3_world_destroy(w);
+    p3_world_destroy(plain);
+}
+
+static void test_center_of_mass(void)
+{
+    p3_world *w = new_world();
+    ground(w);
+    p3_quat tilt = p3_q_axis_angle(p3_v3(0.0f, 0.0f, 1.0f), 25.0f * DEG);
+    p3_vec3 h = p3_v3(0.2f, 0.8f, 0.2f);
+    p3_body *plain = add(w, P3_DYNAMIC, p3_box(h), p3_v3(0.0f, 0.9f, 0.0f), tilt);
+    p3_body *weeble = add(w, P3_DYNAMIC, p3_box(h), p3_v3(3.0f, 0.9f, 0.0f), tilt);
+    p3_vec3 shape_at = p3_body_shape_position(weeble);
+    p3_world_set_center_of_mass(w, weeble, p3_v3(0.0f, -0.7f, 0.0f));
+    p3_vec3 moved = p3_sub(weeble->position, shape_at), expected = p3_rotate(tilt, p3_v3(0.0f, -0.7f, 0.0f));
+    CHECK(p3_len(p3_sub(p3_body_shape_position(weeble), shape_at)) < 1e-5f && p3_len(p3_sub(moved, expected)) < 1e-5f,
+          "the shape should stay and the centre move by 0.7 down its axis");
+    run(w, 5.0f);
+    CHECK(fabsf(axis_y(plain).y) < 0.02f, "the tall box should fall over (axis y %.3f)", axis_y(plain).y);
+    CHECK(axis_y(weeble).y > 0.999f && fabsf(p3_body_shape_position(weeble).y - 0.8f) < 0.01f,
+          "the box with its centre of mass low should stand up again (axis y %.3f)", axis_y(weeble).y);
+
+    /* back to the middle: it moves nothing but the centre */
+    p3_world_set_center_of_mass(w, weeble, p3_v3_zero());
+    CHECK(p3_len(p3_sub(weeble->position, p3_body_shape_position(weeble))) < 1e-6f, "the centre should be the shape's again");
+
+    /* the wheels and a joint's anchor stay where they were on the body */
+    p3_body *car = add(w, P3_DYNAMIC, p3_box(p3_v3(1.0f, 0.2f, 2.0f)), p3_v3(10.0f, 3.0f, 0.0f), p3_q_identity());
+    p3_vehicle_def vd = p3_vehicle_def_default();
+    vd.chassis = car;
+    vd.wheel_count = 1;
+    vd.wheels[0].position = p3_v3(0.9f, 0.0f, 1.5f);
+    p3_vehicle *v = p3_world_create_vehicle(w, &vd);
+    p3_joint_def jd = p3_joint_def_default();
+    jd.type = P3_JOINT_BALL;
+    jd.b = car;
+    jd.anchor = p3_v3(10.0f, 3.0f, 2.0f);
+    p3_joint *j = p3_world_create_joint(w, &jd);
+    p3_vec3 mount = p3_body_to_world(car, v->wheels[0].position), anchor = p3_body_to_world(car, j->local_anchor_b);
+    p3_world_set_center_of_mass(w, car, p3_v3(0.0f, -0.5f, 0.3f));
+    CHECK(p3_len(p3_sub(p3_body_to_world(car, v->wheels[0].position), mount)) < 1e-5f &&
+          p3_len(p3_sub(p3_body_to_world(car, j->local_anchor_b), anchor)) < 1e-5f, "the wheel or the anchor moved");
+    p3_world_destroy(w);
+}
+
 int main(void)
 {
     struct { const char *name; void (*run)(void); } tests[] = {
@@ -1559,6 +1830,14 @@ int main(void)
         { "vehicle on a platform, validation", test_vehicle_world },
         { "gravity changed while bodies sleep", test_set_gravity },
         { "sine, cosine and arctangent of its own", test_trig },
+        { "cylinder standing and lying", test_cylinder_stands_and_lies },
+        { "cylinder rolls down a mesh ramp (2/3 g sin)", test_cylinder_rolls_down_ramp },
+        { "tall cylinder falls over", test_cylinder_falls_over },
+        { "cylinders on cylinders, boxes, a mesh", test_cylinder_pairs },
+        { "ray casts against cylinders", test_cylinder_raycast },
+        { "collision layers and masks", test_layers },
+        { "sensors", test_sensor },
+        { "centre of mass", test_center_of_mass },
     };
     int count = (int)(sizeof tests / sizeof tests[0]);
     for (int i = 0; i < count; i++) {

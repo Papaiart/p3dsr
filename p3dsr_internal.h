@@ -43,8 +43,21 @@ p3_manifold *p3__manifold_push(p3_manifold_list *list);
 void p3__collide(const p3_body *a, const p3_body *b, float margin, p3_manifold_list *out, int **scratch,
                  int *scratch_capacity);
 
-/* world bounds of a body's shape */
+/* world bounds of a shape centred at position */
 void p3__shape_bounds(const p3_shape *shape, p3_vec3 position, p3_quat orientation, p3_vec3 *min, p3_vec3 *max);
+
+/* where a body's shape is centred: its position (the centre of mass) unless shape.center moves it */
+P3_INLINE p3_vec3 p3__shape_position(const p3_body *b)
+{
+    p3_vec3 c = b->shape.center;
+    if (c.x == 0.0f && c.y == 0.0f && c.z == 0.0f) return b->position;
+    return p3_add(b->position, p3_rotate(b->orientation, c));
+}
+
+/* the closest hit on a body whose layer is in mask (sensors never), and when layer is not 0, whose own mask has
+   layer: what a body on that layer with that mask would collide with */
+int p3__world_raycast(p3_world *world, p3_vec3 origin, p3_vec3 direction, float max_distance, const p3_body *ignore,
+                      uint32_t mask, uint32_t layer, p3_raycast_hit *hit);
 
 /* ---- the solver's building blocks, shared by contacts and joints ------------------------------------------ */
 

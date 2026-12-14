@@ -75,6 +75,16 @@ p3_shape p3_box(p3_vec3 half_extents)
     return s;
 }
 
+p3_shape p3_cylinder(float radius, float half_height)
+{
+    p3_shape s;
+    memset(&s, 0, sizeof s);
+    s.type = P3_SHAPE_CYLINDER;
+    s.radius = radius;
+    s.half_height = half_height;
+    return s;
+}
+
 p3_shape p3_mesh_shape(const p3_mesh *mesh)
 {
     p3_shape s;
@@ -98,6 +108,8 @@ p3_body_def p3_body_def_default(void)
     d.angular_damping = 0.05f;
     d.gravity_scale = 1.0f;
     d.can_sleep = 1;
+    d.layer = 1;
+    d.mask = P3_ALL_LAYERS;
     return d;
 }
 
@@ -153,6 +165,14 @@ static int unit_mass(const p3_shape *s, float *mass, p3_vec3 *inertia)
         *mass = 8.0f * e.x * e.y * e.z;
         *inertia = p3_v3(*mass / 3.0f * (e.y * e.y + e.z * e.z), *mass / 3.0f * (e.x * e.x + e.z * e.z),
                          *mass / 3.0f * (e.x * e.x + e.y * e.y));
+        return 1;
+    }
+    case P3_SHAPE_CYLINDER: {
+        float r = s->radius, h = s->half_height;
+        if (r <= 0.0f || h <= 0.0f) return 0;
+        *mass = PI_F * r * r * 2.0f * h;
+        float ix = *mass * (3.0f * r * r + 4.0f * h * h) / 12.0f;
+        *inertia = p3_v3(ix, 0.5f * *mass * r * r, ix);
         return 1;
     }
     case P3_SHAPE_MESH:
@@ -212,7 +232,7 @@ static p3_vec3 lock_angular(const p3_body *b, p3_vec3 w)
 static void update_derived(p3_body *b)
 {
     b->orientation = p3_q_normalize(b->orientation);
-    p3__shape_bounds(&b->shape, b->position, b->orientation, &b->aabb_min, &b->aabb_max);
+    p3__shape_bounds(&b->shape, p3__shape_position(b), b->orientation, &b->aabb_min, &b->aabb_max);
     if (b->type == P3_DYNAMIC) {
         p3_mat3 r = p3_q_to_mat3(b->orientation);
         if (b->lock_rotation & P3_LOCK_ROTATION)
@@ -231,6 +251,18 @@ void p3_body_wake(p3_body *body)
     body->sleep_time = 0.0f;
 }
 
+/* the next step wakes the sleeping bodies that touch these bounds (and the body's present ones) */
+static void mark_moved(p3_body *body, p3_vec3 min, p3_vec3 max)
+{
+    if (!body->moved) {
+        body->moved = 1;
+        body->moved_min = min;
+        body->moved_max = max;
+    }
+    body->moved_min = p3_min(body->moved_min, p3_min(min, body->aabb_min));
+    body->moved_max = p3_max(body->moved_max, p3_max(max, body->aabb_max));
+}
+
 void p3_body_set_transform(p3_body *body, p3_vec3 position, p3_quat orientation)
 {
     p3_vec3 old_min = body->aabb_min, old_max = body->aabb_max;
@@ -240,13 +272,24 @@ void p3_body_set_transform(p3_body *body, p3_vec3 position, p3_quat orientation)
     p3_body_wake(body);
     if (body->type == P3_DYNAMIC) return;
     /* a static or kinematic body moved by hand: the next step wakes what touched it, where it was and where it is */
-    if (!body->moved) {
-        body->moved = 1;
-        body->moved_min = old_min;
-        body->moved_max = old_max;
-    }
-    body->moved_min = p3_min(body->moved_min, body->aabb_min);
-    body->moved_max = p3_max(body->moved_max, body->aabb_max);
+    mark_moved(body, old_min, old_max);
+}
+
+p3_vec3 p3_body_shape_position(const p3_body *body) { return p3__shape_position(body); }
+
+void p3_body_set_filter(p3_body *body, uint32_t layer, uint32_t mask)
+{
+    body->layer = layer;
+    body->mask = mask;
+    p3_body_wake(body);
+    mark_moved(body, body->aabb_min, body->aabb_max);
+}
+
+void p3_body_set_sensor(p3_body *body, int sensor)
+{
+    body->sensor = sensor != 0;
+    p3_body_wake(body);
+    mark_moved(body, body->aabb_min, body->aabb_max);
 }
 
 void p3_body_set_velocity(p3_body *body, p3_vec3 linear, p3_vec3 angular)
@@ -389,6 +432,9 @@ p3_body *p3_world_create_body(p3_world *world, const p3_body_def *def)
     b->gravity_scale = def->gravity_scale;
     b->lock_rotation = def->lock_rotation & P3_LOCK_ROTATION;
     b->can_sleep = def->can_sleep;
+    b->layer = def->layer;
+    b->mask = def->mask;
+    b->sensor = def->sensor != 0;
     b->user = def->user;
     b->index = slot;
     b->in_use = 1;
@@ -484,6 +530,39 @@ void p3_world_set_gravity(p3_world *world, p3_vec3 gravity)
 }
 
 p3_vec3 p3_world_gravity(const p3_world *world) { return world->def.gravity; }
+
+void p3_world_set_center_of_mass(p3_world *world, p3_body *body, p3_vec3 com)
+{
+    if (!body || !body->in_use || body->type != P3_DYNAMIC) return;
+    /* the new centre in the body's present frame: the shape's centre, then com from it */
+    p3_vec3 shift = p3_add(body->shape.center, com);
+    body->shape.center = p3_neg(com);
+    if (shift.x == 0.0f && shift.y == 0.0f && shift.z == 0.0f) return;
+    p3_vec3 position = p3_body_to_world(body, shift);
+    body->linear_velocity = p3_body_point_velocity(body, position);
+    body->position = position;
+    /* everything held in the body's frame stays where it is on the body */
+    for (int i = body->joint_list; i >= 0;) {
+        p3_joint *j = &world->joints[i];
+        if (j->b == body) j->local_anchor_b = p3_sub(j->local_anchor_b, shift);
+        if (j->a == body) j->local_anchor_a = p3_sub(j->local_anchor_a, shift);
+        i = j->b == body ? j->next_b : j->next_a;
+    }
+    for (int i = 0; i < world->vehicle_capacity; i++) {
+        p3_vehicle *v = &world->vehicles[i];
+        if (!v->in_use || v->chassis != body) continue;
+        for (int k = 0; k < v->wheel_count; k++) v->wheels[k].position = p3_sub(v->wheels[k].position, shift);
+    }
+    for (int i = 0; i < world->manifolds.count; i++) { /* so the next step's contacts find them to warm start */
+        p3_manifold *m = &world->manifolds.items[i];
+        for (int k = 0; k < m->count; k++) {
+            if (m->a == body) m->points[k].local_a = p3_sub(m->points[k].local_a, shift);
+            if (m->b == body) m->points[k].local_b = p3_sub(m->points[k].local_b, shift);
+        }
+    }
+    update_derived(body);
+    p3_body_wake(body);
+}
 
 /* ------------------------------------------------------------------------------------------------------------ */
 /* joints (the solver is in p3dsr_joint.c)                                                                        */
@@ -699,10 +778,18 @@ static float speculative_distance(const p3_body *b, float h)
     case P3_SHAPE_SPHERE: reach = b->shape.radius; break;
     case P3_SHAPE_CAPSULE: reach = b->shape.radius + b->shape.half_height; break;
     case P3_SHAPE_BOX: reach = p3_len(b->shape.half_extents); break;
+    case P3_SHAPE_CYLINDER: reach = sqrtf(b->shape.radius * b->shape.radius + b->shape.half_height * b->shape.half_height); break;
     case P3_SHAPE_MESH: reach = p3_len(p3_sub(b->aabb_max, b->aabb_min)) * 0.5f; break;
     }
+    if (b->shape.center.x != 0.0f || b->shape.center.y != 0.0f || b->shape.center.z != 0.0f) reach += p3_len(b->shape.center);
     return h * (p3_len(b->linear_velocity) + p3_len(b->angular_velocity) * reach);
 }
+
+/* each one's layer is in the other's mask */
+static int filter_pass(const p3_body *a, const p3_body *b) { return (a->layer & b->mask) && (b->layer & a->mask); }
+
+/* a sensor looks at what is kinematic or awake */
+static int sensor_active(const p3_body *b) { return b->type == P3_KINEMATIC || (b->type == P3_DYNAMIC && b->awake); }
 
 static void find_pairs(p3_world *w, float h)
 {
@@ -724,8 +811,13 @@ static void find_pairs(p3_world *w, float h)
         for (int j = i + 1; j < n; j++) {
             p3_body *b = &w->bodies[w->order[j].body];
             if (b->aabb_min.x > a->aabb_max.x + reach) break;
-            if (a->type != P3_DYNAMIC && b->type != P3_DYNAMIC) continue;
-            if (!moving(a) && !moving(b)) continue;
+            if (!filter_pass(a, b)) continue;
+            if (a->sensor || b->sensor) {
+                if (!sensor_active(a) && !sensor_active(b)) continue;
+            } else {
+                if (a->type != P3_DYNAMIC && b->type != P3_DYNAMIC) continue;
+                if (!moving(a) && !moving(b)) continue;
+            }
             if (!bounds_touch(a, b, w->def.contact_margin + a->speculative + b->speculative)) continue;
             if (a->joint_list >= 0 && b->joint_list >= 0 && joined(w, a, b)) continue;
             if (a->shape.type <= b->shape.type) add_pair(w, a->index, b->index);
@@ -815,7 +907,7 @@ static void build_islands(p3_world *w)
     for (int i = 0; i < w->capacity; i++) w->parent[i] = i;
     for (int i = 0; i < w->manifolds.count; i++) {
         const p3_manifold *m = &w->manifolds.items[i];
-        if (m->a->type != P3_DYNAMIC || m->b->type != P3_DYNAMIC) continue;
+        if (m->sensor || m->a->type != P3_DYNAMIC || m->b->type != P3_DYNAMIC) continue;
         int ra = find_root(w->parent, m->a->index), rb = find_root(w->parent, m->b->index);
         if (ra != rb) w->parent[ra] = rb;
     }
@@ -851,6 +943,7 @@ static void wake_islands(p3_world *w)
     }
     for (int i = 0; i < w->manifolds.count; i++) {
         const p3_manifold *m = &w->manifolds.items[i];
+        if (m->sensor) continue;
         const p3_body *k = m->a->type == P3_KINEMATIC ? m->a : m->b->type == P3_KINEMATIC ? m->b : NULL;
         const p3_body *d = k == m->a ? m->b : m->a;
         if (k && d->type == P3_DYNAMIC && moving(k)) w->island_awake[d->island] = 2;
@@ -914,6 +1007,7 @@ static void prepare_contacts(p3_world *w, float h)
     for (int i = 0; i < w->manifolds.count; i++) {
         p3_manifold *m = &w->manifolds.items[i];
         p3_body *a = m->a, *b = m->b;
+        if (m->sensor) continue;
         for (int k = 0; k < m->count; k++) {
             p3_contact *c = &m->points[k];
             c->ra = p3_sub(c->point, a->position);
@@ -943,6 +1037,7 @@ static void solve_contacts(p3_world *w, int use_bias)
     for (int i = 0; i < w->manifolds.count; i++) {
         p3_manifold *m = &w->manifolds.items[i];
         p3_body *a = m->a, *b = m->b;
+        if (m->sensor) continue;
         if (m->rolling_resistance > 0.0f && m->rolling_radius > 0.0f) {
             /* an angular impulse against the relative spin, up to resistance * radius * contact force */
             p3_vec3 wr = p3_sub(b->angular_velocity, a->angular_velocity);
@@ -1054,6 +1149,20 @@ static void substep(p3_world *w, float h)
         int first = w->manifolds.count;
         float margin = d->contact_margin + a->speculative + b->speculative;
         p3__collide(a, b, margin, &w->manifolds, &w->scratch, &w->scratch_capacity);
+        if (a->sensor || b->sensor) {
+            /* a sensor keeps the manifolds that overlap, and nothing is solved */
+            int kept = first;
+            for (int k = first; k < w->manifolds.count; k++) {
+                p3_manifold *m = &w->manifolds.items[k];
+                int overlap = 0;
+                for (int p = 0; p < m->count; p++) overlap |= m->points[p].depth >= 0.0f;
+                if (!overlap) continue;
+                m->sensor = 1;
+                w->manifolds.items[kept++] = *m;
+            }
+            w->manifolds.count = kept;
+            continue;
+        }
         for (int k = first; k < w->manifolds.count; k++) {
             p3_manifold *m = &w->manifolds.items[k];
             m->friction = sqrtf(p3_maxf(a->friction, 0.0f) * p3_maxf(b->friction, 0.0f));
@@ -1061,7 +1170,8 @@ static void substep(p3_world *w, float h)
             p3_basis(m->normal, &m->tangent[0], &m->tangent[1]);
             /* rolling resistance needs something that rolls: the round shape's radius (a has the lower type) */
             m->rolling_resistance = p3_maxf(a->rolling_resistance, b->rolling_resistance);
-            m->rolling_radius = a->shape.type <= P3_SHAPE_CAPSULE ? a->shape.radius : 0.0f;
+            m->rolling_radius = a->shape.type <= P3_SHAPE_CAPSULE || a->shape.type == P3_SHAPE_CYLINDER ? a->shape.radius
+                                : b->shape.type == P3_SHAPE_CYLINDER ? b->shape.radius : 0.0f;
             m->rolling_impulse = p3_v3_zero();
             const p3_manifold *old = find_previous(w, m);
             if (old) warm_start_from(m, old);
@@ -1219,7 +1329,8 @@ static int ray_sphere(p3_vec3 o, p3_vec3 d, p3_vec3 c, float r, float *t)
 
 int p3_body_raycast(const p3_body *body, p3_vec3 origin, p3_vec3 direction, float max_distance, p3_raycast_hit *hit)
 {
-    p3_vec3 o = p3_body_to_local(body, origin), d = p3_unrotate(body->orientation, direction);
+    p3_vec3 o = p3_unrotate(body->orientation, p3_sub(origin, p3__shape_position(body)));
+    p3_vec3 d = p3_unrotate(body->orientation, direction);
     float t = FLT_MAX;
     p3_vec3 n = p3_v3(0.0f, 1.0f, 0.0f);
     int triangle = -1, found = 0;
@@ -1272,6 +1383,34 @@ int p3_body_raycast(const p3_body *body, p3_vec3 origin, p3_vec3 direction, floa
         }
         break;
     }
+    case P3_SHAPE_CYLINDER: {
+        float hh = s->half_height, r = s->radius, tc;
+        /* the flat ends, entered from outside */
+        if (fabsf(d.y) > 1e-12f) {
+            for (int k = 0; k < 2; k++) {
+                float y = k ? hh : -hh;
+                if (k ? o.y < hh : o.y > -hh) continue;
+                tc = (y - o.y) / d.y;
+                float x = o.x + d.x * tc, z = o.z + d.z * tc;
+                if (tc >= 0.0f && tc < t && x * x + z * z <= r * r) { t = tc; found = 1; n = p3_v3(0.0f, k ? 1.0f : -1.0f, 0.0f); }
+            }
+        }
+        /* the side, as the capsule's */
+        float a = d.x * d.x + d.z * d.z, b = o.x * d.x + o.z * d.z, c = o.x * o.x + o.z * o.z - r * r;
+        if (a > 1e-12f && c >= 0.0f) {
+            float disc = b * b - a * c;
+            if (disc >= 0.0f) {
+                tc = (-b - sqrtf(disc)) / a;
+                float y = o.y + d.y * tc;
+                if (tc >= 0.0f && tc < t && y >= -hh && y <= hh) {
+                    t = tc;
+                    found = 1;
+                    n = p3_v3(o.x + d.x * tc, 0.0f, o.z + d.z * tc);
+                }
+            }
+        }
+        break;
+    }
     case P3_SHAPE_MESH:
         found = p3__mesh_raycast(s->mesh, o, d, max_distance, &t, &triangle, &n);
         break;
@@ -1285,8 +1424,8 @@ int p3_body_raycast(const p3_body *body, p3_vec3 origin, p3_vec3 direction, floa
     return 1;
 }
 
-int p3_world_raycast(p3_world *world, p3_vec3 origin, p3_vec3 direction, float max_distance, const p3_body *ignore,
-                     p3_raycast_hit *hit)
+int p3__world_raycast(p3_world *world, p3_vec3 origin, p3_vec3 direction, float max_distance, const p3_body *ignore,
+                      uint32_t mask, uint32_t layer, p3_raycast_hit *hit)
 {
     int found = 0;
     float best = max_distance;
@@ -1294,7 +1433,8 @@ int p3_world_raycast(p3_world *world, p3_vec3 origin, p3_vec3 direction, float m
                         direction.z != 0.0f ? 1.0f / direction.z : 1e30f);
     for (int i = 0; i < world->capacity; i++) {
         const p3_body *b = &world->bodies[i];
-        if (!b->in_use || b == ignore) continue;
+        if (!b->in_use || b == ignore || b->sensor) continue;
+        if (!(b->layer & mask) || (layer && !(b->mask & layer))) continue;
         /* bounds first */
         float t0 = 0.0f, t1 = best;
         int miss = 0;
@@ -1315,4 +1455,16 @@ int p3_world_raycast(p3_world *world, p3_vec3 origin, p3_vec3 direction, float m
         }
     }
     return found;
+}
+
+int p3_world_raycast(p3_world *world, p3_vec3 origin, p3_vec3 direction, float max_distance, const p3_body *ignore,
+                     p3_raycast_hit *hit)
+{
+    return p3__world_raycast(world, origin, direction, max_distance, ignore, P3_ALL_LAYERS, 0, hit);
+}
+
+int p3_world_raycast_mask(p3_world *world, p3_vec3 origin, p3_vec3 direction, float max_distance, const p3_body *ignore,
+                          uint32_t mask, p3_raycast_hit *hit)
+{
+    return p3__world_raycast(world, origin, direction, max_distance, ignore, mask, 0, hit);
 }

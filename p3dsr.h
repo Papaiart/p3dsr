@@ -2,17 +2,21 @@
  * P3DSR - a small rigid body physics engine in C99.
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
  *
- *   - shapes: sphere, capsule, box (oriented) and triangle mesh (static or kinematic, with a BVH)
- *   - collision: every pair of sphere / capsule / box, and each of them against a mesh; contact manifolds of up
- *     to 4 points (box-box and box-triangle by SAT and face clipping), speculative contacts against tunnelling
+ *   - shapes: sphere, capsule, box (oriented), cylinder and triangle mesh (static or kinematic, with a BVH); a
+ *     shape may sit off the body's centre of mass
+ *   - collision: every pair of sphere / capsule / box / cylinder, and each of them against a mesh; contact manifolds
+ *     of up to 4 points (box-box and box-triangle by SAT and face clipping, the cylinder by SAT and its cap, side
+ *     or rim), speculative contacts against tunnelling
+ *   - collision layers and masks, and sensors: bodies that find what overlaps them and push nothing
  *   - solver: sequential impulses with warm starting, Coulomb friction (circular cone), restitution, Baumgarte
  *     position correction, substeps
  *   - joints: ball, hinge, slider, fixed and distance (rod, rope, spring), with limits, motors and friction
  *   - vehicles: ray cast wheels with suspension, tyre grip (a friction circle), drive, brakes and steering
  *   - sweep and prune broadphase, islands that fall asleep and wake up together
- *   - ray casts against the whole world
+ *   - ray casts against the whole world, or the layers a mask lets through
  *
- * Conventions: right-handed, Y up, SI units (metres, kilograms, seconds). A capsule's axis is its local Y.
+ * Conventions: right-handed, Y up, SI units (metres, kilograms, seconds). A capsule's and a cylinder's axis is
+ * their local Y.
  *
  *   p3_world_def wd = p3_world_def_default();
  *   p3_world *world = p3_world_create(&wd);
@@ -53,19 +57,26 @@ int p3_mesh_triangle_count(const p3_mesh *mesh);
 
 /* ---- shapes ----------------------------------------------------------------------------------------------- */
 
-typedef enum { P3_SHAPE_SPHERE, P3_SHAPE_CAPSULE, P3_SHAPE_BOX, P3_SHAPE_MESH } p3_shape_type;
+typedef enum { P3_SHAPE_SPHERE, P3_SHAPE_CAPSULE, P3_SHAPE_BOX, P3_SHAPE_CYLINDER, P3_SHAPE_MESH } p3_shape_type;
 
+/*
+ * A shape is centred on its body's position, which is the body's centre of mass, unless center moves it: then the
+ * shape's centre is at center in the body's frame (p3_world_set_center_of_mass sets it on a body that exists).
+ */
 typedef struct {
     p3_shape_type type;
-    float radius;          /* sphere, capsule */
-    float half_height;     /* capsule: half the length of its core segment, along local Y (caps not included) */
+    float radius;          /* sphere, capsule, cylinder */
+    float half_height;     /* capsule: half the length of its core segment, along local Y (caps not included);
+                              cylinder: half its height, along local Y */
     p3_vec3 half_extents;  /* box */
     const p3_mesh *mesh;   /* mesh: shared, must outlive the bodies that use it */
+    p3_vec3 center;        /* where the shape's centre is in the body's frame; 0 for the centre of mass */
 } p3_shape;
 
 p3_shape p3_sphere(float radius);
 p3_shape p3_capsule(float radius, float half_height);
 p3_shape p3_box(p3_vec3 half_extents);
+p3_shape p3_cylinder(float radius, float half_height); /* flat ends: stands on them, rolls on its side */
 p3_shape p3_mesh_shape(const p3_mesh *mesh);
 
 /* ---- bodies ----------------------------------------------------------------------------------------------- */
@@ -89,10 +100,19 @@ enum {
     P3_LOCK_ROTATION = 7
 };
 
+/*
+ * Collision filtering: two bodies collide when each one's layer is in the other's mask,
+ * (a->layer & b->mask) && (b->layer & a->mask). By default every body is on layer 1 and its mask lets every layer
+ * through. A sensor finds the bodies it overlaps, as manifolds with sensor set in p3_world_manifolds, but pushes
+ * nothing and nothing pushes it; it is not hit by p3_world_raycast. A sensor and a body that sleeps are not compared,
+ * so a body that falls asleep in a sensor drops out of its manifolds until it moves again.
+ */
+#define P3_ALL_LAYERS 0xFFFFFFFFu
+
 typedef struct {
     p3_body_type type;
     p3_shape shape;
-    p3_vec3 position;
+    p3_vec3 position;           /* the centre of mass (the shape's centre unless shape.center moves it) */
     p3_quat orientation;
     p3_vec3 linear_velocity, angular_velocity;
     float density;              /* kg / m^3; mass = density * volume */
@@ -102,6 +122,8 @@ typedef struct {
     float gravity_scale;
     int lock_rotation;          /* P3_LOCK_ROTATION_* flags, dynamic bodies */
     int can_sleep;
+    uint32_t layer, mask;       /* default 1 and P3_ALL_LAYERS */
+    int sensor;
     void *user;
 } p3_body_def;
 
@@ -111,7 +133,7 @@ typedef struct p3_body {
     /* read freely; change through the functions below so the body wakes up */
     p3_body_type type;
     p3_shape shape;
-    p3_vec3 position;
+    p3_vec3 position;           /* the centre of mass */
     p3_quat orientation;
     p3_vec3 linear_velocity, angular_velocity;
     float mass, inv_mass;
@@ -124,6 +146,8 @@ typedef struct p3_body {
     p3_vec3 aabb_min, aabb_max; /* world bounds, updated every step */
     int awake, can_sleep;
     float sleep_time;
+    uint32_t layer, mask;       /* change through p3_body_set_filter */
+    int sensor;                 /* change through p3_body_set_sensor */
     void *user;
     /* internal */
     int index, in_use, island;
@@ -142,6 +166,12 @@ void p3_body_apply_impulse(p3_body *body, p3_vec3 impulse, p3_vec3 world_point);
 p3_vec3 p3_body_point_velocity(const p3_body *body, p3_vec3 world_point);
 p3_vec3 p3_body_to_world(const p3_body *body, p3_vec3 local_point);
 p3_vec3 p3_body_to_local(const p3_body *body, p3_vec3 world_point);
+/* where the shape's centre is in the world (the position, unless shape.center moves it) */
+p3_vec3 p3_body_shape_position(const p3_body *body);
+/* the body's layer and mask (see P3_ALL_LAYERS); what rested on it wakes up, in case it now falls through */
+void p3_body_set_filter(p3_body *body, uint32_t layer, uint32_t mask);
+/* 1 makes it a sensor, 0 an ordinary body again; wakes it and what rested on it */
+void p3_body_set_sensor(p3_body *body, int sensor);
 
 /* ---- contacts --------------------------------------------------------------------------------------------- */
 
@@ -158,6 +188,7 @@ typedef struct {
 typedef struct {
     p3_body *a, *b;
     int sub;                   /* a mesh's triangle, numbered as in p3_mesh_create's indices; otherwise 0 */
+    int sensor;                /* one of the two is a sensor: they overlap (some point has depth >= 0), nothing is solved */
     p3_vec3 normal;            /* from a to b */
     p3_vec3 tangent[2];
     float friction, restitution;
@@ -255,7 +286,8 @@ void p3_joint_set_spring(p3_joint *joint, float hz, float damping, float length)
  * where it points and where it goes), so cars understeer or oversteer by how their grip is spread. Every wheel
  * spins with its own inertia: drive_torque turns it, brake_torque holds it, the ground turns it as it rolls.
  * The wheels touch the ground only: they go through walls (the chassis does not), so keep the chassis' shape around
- * them. Set the inputs on its wheels at any time: a vehicle wakes up when they change, and stays awake while a
+ * them. The wheels touch what the chassis collides with (its layer and mask), never a sensor. Set the inputs on its
+ * wheels at any time: a vehicle wakes up when they change, and stays awake while a
  * wheel is driven.
  *
  * Chassis-local axes: up (default +Y) and forward (default +Z); the axles run along up x forward (+X, the left).
@@ -388,18 +420,31 @@ p3_joint *p3_world_joint(p3_world *world, int index);
 int p3_world_vehicle_capacity(const p3_world *world);
 p3_vehicle *p3_world_vehicle(p3_world *world, int index);
 
-/* the contacts of the last step; none between two bodies that sleep. p3_world_destroy_body drops those of the
-   body it destroys. */
+/* the contacts of the last step, and the sensors' overlaps; none between two bodies that sleep.
+   p3_world_destroy_body drops those of the body it destroys. */
 const p3_manifold *p3_world_manifolds(const p3_world *world, int *count);
 p3_world_stats p3_world_get_stats(const p3_world *world);
 /* The gravity of the world's definition, changed for the steps to come; every body is woken to feel it. */
 void p3_world_set_gravity(p3_world *world, p3_vec3 gravity);
 p3_vec3 p3_world_gravity(const p3_world *world);
 
+/*
+ * Moves a dynamic body's centre of mass, the point it turns about, to com: given in the shape's frame, from the
+ * shape's centre (0, 0, 0 puts it back there). The shape, the joints' anchors and the wheels stay where they are on
+ * the body; its position moves to the new centre of mass and shape.center becomes -com. The mass and the moments of
+ * inertia stay as they are (now about the new centre). Low in a car, it keeps the car on its wheels.
+ */
+void p3_world_set_center_of_mass(p3_world *world, p3_body *body, p3_vec3 com);
+
 /* The closest hit along origin + direction * t, 0 <= t <= max_distance (direction need not be unit length; the
-   distance is in units of its length). ignore may be NULL. Returns 1 on a hit. */
+   distance is in units of its length), on any body that is not a sensor and is on some layer. ignore may be NULL.
+   Returns 1 on a hit. */
 int p3_world_raycast(p3_world *world, p3_vec3 origin, p3_vec3 direction, float max_distance, const p3_body *ignore,
                      p3_raycast_hit *hit);
+/* the same, against the bodies on a layer the mask lets through ((body->layer & mask) != 0); the bodies' own masks
+   do not matter */
+int p3_world_raycast_mask(p3_world *world, p3_vec3 origin, p3_vec3 direction, float max_distance, const p3_body *ignore,
+                          uint32_t mask, p3_raycast_hit *hit);
 /* the same against one body */
 int p3_body_raycast(const p3_body *body, p3_vec3 origin, p3_vec3 direction, float max_distance, p3_raycast_hit *hit);
 
