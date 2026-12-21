@@ -38,7 +38,7 @@ function(p3dsr_warnings target)
 endfunction()
 
 add_library(p3dsr STATIC p3dsr.h p3dsr_math.h p3dsr_internal.h
-    p3dsr_world.c p3dsr_collide.c p3dsr_mesh.c p3dsr_joint.c p3dsr_vehicle.c)
+    p3dsr_world.c p3dsr_collide.c p3dsr_mesh.c p3dsr_joint.c p3dsr_vehicle.c p3dsr_cloth.c)
 add_library(p3dsr::p3dsr ALIAS p3dsr)
 target_include_directories(p3dsr PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(p3dsr PUBLIC c_std_99)

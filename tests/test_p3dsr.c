@@ -2,7 +2,7 @@
  * P3DSR tests: resting contacts, stacking, rolling and sliding against analytic results, restitution, momentum,
  * Copyright (c) 2026 PapaiArt. SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 OR LicenseRef-PapaiArt-Commercial (see LICENSE, COMMERCIAL.md)
  * meshes, tunnelling, ray casts, sleeping, kinematic bodies, determinism, rotation locks, joints and vehicles,
- * P3DSR's own sine, cosine and arctangent, cylinders, collision layers, sensors and the centre of mass.
+ * P3DSR's own sine, cosine and arctangent, cylinders, collision layers, sensors, the centre of mass and cloth.
  */
 #include "p3dsr.h"
 
@@ -1781,8 +1781,572 @@ static void test_center_of_mass(void)
     p3_world_destroy(w);
 }
 
-int main(void)
+/* ---- cloth --------------------------------------------------------------------------------------------------- */
+
+#define MAX_GRID 41
+static p3_vec3 grid_positions[MAX_GRID * MAX_GRID];
+static uint32_t grid_indices[(MAX_GRID - 1) * (MAX_GRID - 1) * 6];
+
+/* a sheet lying on the XZ plane; vertex (column, row) is row * (columns + 1) + column */
+static p3_cloth_def sheet(int columns, int rows, float width, float height, p3_vec3 at)
 {
+    p3_cloth_grid(columns, rows, width, height, grid_positions, grid_indices);
+    p3_cloth_def cd = p3_cloth_def_default();
+    cd.positions = &grid_positions[0].x;
+    cd.vertex_count = (columns + 1) * (rows + 1);
+    cd.indices = grid_indices;
+    cd.triangle_count = columns * rows * 2;
+    cd.position = at;
+    return cd;
+}
+
+static p3_quat hanging(void) { return p3_q_axis_angle(p3_v3(1.0f, 0.0f, 0.0f), 90.0f * DEG); } /* row 0 on top */
+
+static int cloth_finite(const p3_cloth *c)
+{
+    for (int i = 0; i < c->particle_count; i++)
+        if (!finite3(c->positions[i])) return 0;
+    return 1;
+}
+
+/* the longest any edge is against its rest length */
+static float worst_stretch(const p3_cloth *c, const p3_cloth_def *cd)
+{
+    float worst = 0.0f;
+    const uint32_t *idx = (const uint32_t *)cd->indices;
+    for (int t = 0; t < cd->triangle_count * 3; t++) {
+        int a = (int)idx[t], b = (int)idx[t % 3 == 2 ? t - 2 : t + 1];
+        float rest = p3_len(p3_sub(grid_positions[a], grid_positions[b]));
+        worst = p3_maxf(worst, p3_len(p3_sub(p3_cloth_position(c, a), p3_cloth_position(c, b))) / rest);
+    }
+    return worst;
+}
+
+static void test_cloth_terminal_velocity(void)
+{
+    p3_world *w = new_world();
+    p3_cloth_def cd = sheet(10, 10, 1.0f, 1.0f, p3_v3(0.0f, 100.0f, 0.0f));
+    cd.damping = 0.0f;
+    p3_cloth *c = p3_world_create_cloth(w, &cd);
+    run(w, 3.0f);
+    /* weight = drag: density g = 1/2 rho Cd v^2 */
+    float expected = sqrtf(2.0f * cd.density * 9.81f / (1.2f * cd.drag)), v = -p3_cloth_velocity(c, 60).y;
+    CHECK(fabsf(v - expected) < 0.02f * expected, "falls at %.3f m/s, expected %.3f", v, expected);
+    CHECK(fabsf(c->mass - 0.2f) < 1e-4f, "1 m^2 weighs %.4f kg", c->mass);
+    cd.drag = 0.0f;
+    p3_cloth *d = p3_world_create_cloth(w, &cd);
+    run(w, 1.0f);
+    v = -p3_cloth_velocity(d, 60).y;
+    CHECK(fabsf(v - 9.81f) < 0.05f, "without air it falls at %.3f m/s after 1 s", v);
+    p3_world_destroy(w);
+}
+
+static void test_cloth_stretch(void)
+{
+    p3_world *w = new_world();
+    p3_cloth_def cd = sheet(20, 40, 1.0f, 2.0f, p3_v3(0.0f, 3.0f, 0.0f));
+    cd.orientation = hanging();
+    cd.damping = 2.0f;
+    p3_cloth *c = p3_world_create_cloth(w, &cd);
+    for (int i = 0; i <= 20; i++) p3_cloth_attach(c, i, NULL);
+    run(w, 5.0f);
+    float length = p3_cloth_position(c, 10).y - p3_cloth_position(c, 40 * 21 + 10).y;
+    CHECK(length > 1.99f && length < 2.08f, "a 2 m curtain hangs %.3f m long", length);
+    CHECK(fabsf(p3_cloth_position(c, 0).y - 4.0f) < 1e-4f, "the top moved to %.4f", p3_cloth_position(c, 0).y);
+
+    /* a soft one stretches as its stiffness says: density g L^2 / (2 K) */
+    cd.stretch_stiffness = 20.0f;
+    cd.bend_stiffness = 0.0f;
+    p3_cloth *s = p3_world_create_cloth(w, &cd);
+    for (int i = 0; i <= 20; i++) p3_cloth_attach(s, i, NULL);
+    run(w, 8.0f);
+    length = p3_cloth_position(s, 10).y - p3_cloth_position(s, 40 * 21 + 10).y;
+    float expected = 0.2f * 9.81f * 4.0f / (2.0f * 20.0f);
+    CHECK(length - 2.0f > 0.5f * expected && length - 2.0f < 1.3f * expected, "a soft curtain stretches by %.3f m, expected about %.3f",
+          length - 2.0f, expected);
+    p3_world_destroy(w);
+}
+
+static void test_cloth_bend(void)
+{
+    p3_world *w = new_world();
+    p3_cloth_def cd = sheet(4, 7, 0.1f, 0.175f, p3_v3(0.0f, 1.0f, 0.0f));
+    cd.bend_stiffness = 0.008f;
+    cd.substeps = 16;
+    cd.damping = 3.0f;
+    p3_cloth *c = p3_world_create_cloth(w, &cd);
+    for (int i = 0; i < 10; i++) p3_cloth_attach(c, i, NULL); /* two rows: held flat */
+    run(w, 6.0f);
+    float length = 0.175f - 0.025f, sag = 1.0f - p3_cloth_position(c, 7 * 5 + 2).y;
+    float expected = 0.2f * 9.81f * length * length * length * length / (8.0f * 0.008f);
+    CHECK(fabsf(sag - expected) < 0.35f * expected, "the end sags %.4f m, a plate's %.4f", sag, expected);
+    p3_world_destroy(w);
+}
+
+static void test_cloth_fold(void)
+{
+    /* a strip whose rest shape is a right angle, laid out flat without gravity: it folds back, the way it was */
+    for (int up = 0; up < 2; up++) {
+        p3_world *w = new_world();
+        p3_world_set_gravity(w, p3_v3_zero());
+        float y = up ? 0.1f : -0.1f;
+        float bent[12] = { 0, 0, 0,  0, 0, 0.1f,  0.1f, 0, 0,  0, y, 0 };
+        uint16_t idx[6] = { 0, 1, 2, 0, 3, 1 };
+        p3_cloth_def cd = p3_cloth_def_default();
+        cd.positions = bent;
+        cd.vertex_count = 4;
+        cd.indices = idx;
+        cd.index_size = 2;
+        cd.triangle_count = 2;
+        cd.bend_stiffness = 0.01f;
+        cd.damping = 5.0f;
+        cd.can_sleep = 0;
+        p3_cloth *c = p3_world_create_cloth(w, &cd);
+        for (int i = 0; i < 3; i++) p3_cloth_attach(c, i, NULL);
+        p3_cloth_set_target(c, 3, p3_v3(-0.099f, -0.01f * y, 0.0f), 0.0f);
+        run(w, 0.5f);
+        p3_cloth_release(c, 3);
+        run(w, 5.0f);
+        p3_vec3 p = p3_cloth_position(c, 3);
+        CHECK(fabsf(p.x) < 0.01f && fabsf(p.y - y) < 0.01f, "folds back to %.3f, %.3f, expected 0, %.1f", p.x, p.y, y);
+        p3_world_destroy(w);
+    }
+}
+
+static void test_cloth_slope(void)
+{
+    const float slope = 30.0f * DEG;
+    p3_mesh *mesh = plane_mesh(16, 30.0f, slope);
+    for (int on_mesh = 0; on_mesh < 2; on_mesh++) {
+        p3_world *w = new_world();
+        p3_vec3 n = p3_v3(sinf(slope), cosf(slope), 0.0f);
+        p3_quat q = p3_q_axis_angle(p3_v3(0.0f, 0.0f, 1.0f), -slope);
+        p3_body *ramp = on_mesh ? add(w, P3_STATIC, p3_mesh_shape(mesh), p3_v3_zero(), p3_q_identity())
+                                : add(w, P3_STATIC, p3_box(p3_v3(15.0f, 0.5f, 15.0f)), p3_scale(n, -0.5f), q);
+        ramp->friction = 1.0f;
+        p3_cloth_def cd = sheet(8, 8, 0.4f, 0.4f, p3_scale(n, 0.01f));
+        cd.orientation = q;
+        cd.drag = cd.damping = 0.0f;
+        cd.friction = 0.09f; /* 0.3 with the ramp's */
+        p3_cloth *slides = p3_world_create_cloth(w, &cd);
+        cd.position.z = 3.0f;
+        cd.friction = 0.49f; /* 0.7 > tan 30 */
+        p3_cloth *stays = p3_world_create_cloth(w, &cd);
+        p3_vec3 from = p3_cloth_position(slides, 40), rest = p3_cloth_position(stays, 40);
+        run(w, 1.0f);
+        float went = p3_len(p3_sub(p3_cloth_position(slides, 40), from));
+        float expected = 0.5f * 9.81f * (sinf(slope) - 0.3f * cosf(slope));
+        CHECK(fabsf(went - expected) < 0.05f * expected, "%s: slid %.3f m in 1 s, expected %.3f", on_mesh ? "mesh" : "box", went, expected);
+        went = p3_len(p3_sub(p3_cloth_position(stays, 40), rest));
+        CHECK(went < 0.002f, "%s: a rough one crept %.4f m", on_mesh ? "mesh" : "box", went);
+        run(w, 1.0f);
+        CHECK(!stays->awake, "%s: it should sleep", on_mesh ? "mesh" : "box");
+        p3_world_destroy(w);
+    }
+    p3_mesh_destroy(mesh);
+}
+
+/* a sheet dropped on a shape (over the ground), or for P3_SHAPE_MESH on a terrain */
+static void cloth_drapes(p3_shape shape)
+{
+    int mesh = shape.type == P3_SHAPE_MESH;
+    p3_mesh *terrain = mesh ? terrain_mesh(40, 20.0f) : NULL;
+    p3_world *w = new_world();
+    p3_body *b = NULL;
+    if (mesh) {
+        add(w, P3_STATIC, p3_mesh_shape(terrain), p3_v3_zero(), p3_q_identity());
+    } else {
+        ground(w);
+        b = add(w, P3_STATIC, shape, p3_v3(0.0f, 0.65f, 0.0f), p3_q_identity());
+    }
+    p3_cloth_def cd = sheet(30, 30, 1.8f, 1.8f, p3_v3(0.02f, 1.6f, 0.01f));
+    p3_cloth *c = p3_world_create_cloth(w, &cd);
+    int slept = -1;
+    for (int i = 0; i < 60 * 12 && slept < 0; i++) {
+        p3_world_step(w, DT);
+        if (!c->awake) slept = i;
+    }
+    float inside = 0.0f, below = 0.0f, middle = p3_cloth_position(c, 15 * 31 + 15).y;
+    for (int i = 0; i < c->particle_count; i++) {
+        p3_vec3 p = c->positions[i];
+        below = p3_maxf(below, mesh ? terrain_height(p.x, p.z) - p.y : -p.y);
+        if (shape.type == P3_SHAPE_SPHERE) inside = p3_maxf(inside, shape.radius - p3_len(p3_sub(p, b->position)));
+    }
+    CHECK(cloth_finite(c) && worst_stretch(c, &cd) < 1.15f, "stretched to %.3f", worst_stretch(c, &cd));
+    CHECK(inside < 0.002f && below < (mesh ? 0.05f : 0.002f), "%.4f inside, %.4f below the ground", inside, below);
+    CHECK(mesh || middle > 1.0f, "slid off (middle at %.3f)", middle);
+    CHECK(slept > 0, "still awake after 12 s");
+    p3_world_destroy(w);
+    p3_mesh_destroy(terrain);
+}
+
+static void test_cloth_on_sphere(void) { cloth_drapes(p3_sphere(0.4f)); }
+static void test_cloth_on_capsule(void) { cloth_drapes(p3_capsule(0.25f, 0.4f)); }
+static void test_cloth_on_box(void) { cloth_drapes(p3_box(p3_v3(0.4f, 0.4f, 0.4f))); }
+static void test_cloth_on_cylinder(void) { cloth_drapes(p3_cylinder(0.4f, 0.4f)); }
+static void test_cloth_on_terrain(void) { cloth_drapes(p3_mesh_shape(NULL)); }
+
+static void test_cloth_hammock(void)
+{
+    p3_world *w = new_world();
+    ground(w);
+    p3_cloth_def cd = sheet(24, 24, 1.8f, 1.8f, p3_v3(0.0f, 2.0f, 0.0f));
+    cd.density = 0.4f;
+    p3_cloth *c = p3_world_create_cloth(w, &cd);
+    for (int i = 0; i <= 24; i++) {
+        p3_cloth_attach(c, i, NULL);
+        p3_cloth_attach(c, 24 * 25 + i, NULL);
+        p3_cloth_attach(c, i * 25, NULL); /* the other two sides too, or it rolls out */
+        p3_cloth_attach(c, i * 25 + 24, NULL);
+    }
+    p3_body_def bd = p3_body_def_default();
+    bd.shape = p3_sphere(0.25f);
+    bd.density = 5.0f / (4.0f / 3.0f * 3.14159265f * 0.015625f); /* 5 kg */
+    bd.position = p3_v3(0.05f, 3.0f, 0.0f);
+    p3_body *ball = p3_world_create_body(w, &bd);
+    run(w, 15.0f);
+    CHECK(ball->position.y > 1.2f && ball->position.y < 2.25f, "the ball lies at %.3f, not in the hammock", ball->position.y);
+    CHECK(!ball->awake && !c->awake, "ball and hammock should sleep (%d, %d)", ball->awake, c->awake);
+    float at = ball->position.y;
+    run(w, 1.0f);
+    CHECK(ball->position.y == at, "asleep it moved");
+    for (int i = 0; i < c->vertex_count; i++) p3_cloth_release(c, i);
+    run(w, 2.0f);
+    CHECK(fabsf(ball->position.y - 0.25f) < 0.05f, "the net let go, the ball stays at %.3f", ball->position.y);
+    p3_world_destroy(w);
+}
+
+static void test_cloth_momentum(void)
+{
+    /* without gravity and air a ball flies into a free cloth: together they keep the momentum */
+    p3_world *w = new_world();
+    p3_world_set_gravity(w, p3_v3_zero());
+    p3_cloth_def cd = sheet(12, 12, 0.8f, 0.8f, p3_v3(0.0f, 0.0f, 1.0f));
+    cd.orientation = hanging();
+    cd.drag = cd.damping = 0.0f;
+    cd.density = 1.0f;
+    p3_cloth *c = p3_world_create_cloth(w, &cd);
+    p3_body_def bd = p3_body_def_default();
+    bd.shape = p3_sphere(0.25f);
+    bd.density = 200.0f;
+    bd.linear_damping = 0.0f;
+    bd.linear_velocity = p3_v3(0.0f, 0.0f, 3.0f);
+    p3_body *ball = p3_world_create_body(w, &bd);
+    float before = ball->mass * 3.0f;
+    run(w, 1.0f);
+    float with = 0.0f;
+    for (int t = 0; t < cd.triangle_count * 3; t++) with += p3_cloth_velocity(c, (int)grid_indices[t]).z;
+    with *= c->mass / (float)(cd.triangle_count * 3); /* every triangle weighs the same */
+    float after = ball->mass * ball->linear_velocity.z + with;
+    CHECK(with > 0.5f && fabsf(after - before) < 0.02f * before, "momentum %.3f, was %.3f (%.3f in the cloth)", after, before, with);
+    p3_world_destroy(w);
+
+    /* a box hung by its top edge from a cloth hangs there */
+    w = new_world();
+    cd = sheet(6, 12, 0.3f, 0.6f, p3_v3(0.0f, 2.0f, 0.0f));
+    cd.orientation = hanging();
+    c = p3_world_create_cloth(w, &cd);
+    p3_body *box = add(w, P3_DYNAMIC, p3_box(p3_v3(0.15f, 0.05f, 0.05f)), p3_v3(0.0f, 1.65f, 0.0f), p3_q_identity()); /* 3 kg */
+    c->substeps = 12;
+    for (int i = 0; i < 7; i++) {
+        p3_cloth_attach(c, i, NULL);
+        p3_cloth_attach(c, 12 * 7 + i, box);
+    }
+    run(w, 6.0f);
+    CHECK(box->position.y > 1.3f && box->position.y < 1.65f, "the box hangs at %.3f", box->position.y);
+    CHECK(p3_len(box->linear_velocity) < 0.1f, "and swings at %.3f m/s", p3_len(box->linear_velocity));
+    p3_world_destroy_body(w, box);
+    CHECK(c->awake, "losing the box should wake the cloth");
+    run(w, 1.0f);
+    CHECK(cloth_finite(c), "cloth broken by its box's end");
+    p3_world_destroy(w);
+}
+
+static void test_cloth_cape(void)
+{
+    /* the same walk driven by a velocity and by p3_body_set_transform */
+    for (int by_hand = 0; by_hand < 2; by_hand++) {
+        p3_world *w = new_world();
+        ground(w);
+        p3_body *hero = add(w, P3_KINEMATIC, p3_capsule(0.25f, 0.6f), p3_v3(0.0f, 0.85f, 0.0f), p3_q_identity());
+        p3_cloth_def cd = sheet(14, 24, 0.6f, 1.2f, p3_v3(0.0f, 0.85f, -0.27f));
+        cd.orientation = p3_q_axis_angle(p3_v3(1.0f, 0.0f, 0.0f), 90.0f * DEG); /* down the back, which faces -z */
+        p3_cloth *c = p3_world_create_cloth(w, &cd);
+        for (int i = 3; i <= 11; i++) p3_cloth_attach(c, i, hero);
+        run(w, 1.0f);
+        float worst = 0.0f, inside = 0.0f, behind = 0.0f;
+        p3_vec3 local = p3_body_to_local(hero, p3_cloth_position(c, 7));
+        for (int i = 0; i < 240; i++) {
+            float turn = i >= 120 ? 1.5f : 0.0f; /* rad/s */
+            p3_vec3 forward = p3_rotate(hero->orientation, p3_v3(0.0f, 0.0f, 1.0f));
+            if (by_hand) {
+                p3_body_set_transform(hero, p3_madd(hero->position, forward, 4.0f * DT),
+                                      p3_q_integrate(hero->orientation, p3_v3(0.0f, turn, 0.0f), DT));
+            } else {
+                p3_body_set_velocity(hero, p3_scale(forward, 4.0f), p3_v3(0.0f, turn, 0.0f));
+            }
+            p3_world_step(w, DT);
+            worst = p3_maxf(worst, worst_stretch(c, &cd));
+            for (int k = 0; k < c->particle_count; k++) {
+                p3_vec3 p = p3_body_to_local(hero, c->positions[k]);
+                p.y -= p3_clampf(p.y, -0.6f, 0.6f);
+                if (k < 3 || k > 11) inside = p3_maxf(inside, 0.25f - p3_len(p));
+            }
+            if (i == 110) behind = -p3_body_to_local(hero, p3_cloth_position(c, 24 * 15 + 7)).z;
+        }
+        p3_vec3 now = p3_body_to_local(hero, p3_cloth_position(c, 7));
+        CHECK(p3_len(p3_sub(now, local)) < 1e-3f, "%d: the shoulder slipped by %.4f", by_hand, p3_len(p3_sub(now, local)));
+        CHECK(worst < 1.25f, "%d: an edge stretched to %.3f", by_hand, worst);
+        CHECK(inside < 0.01f, "%d: the cape went %.4f into the body", by_hand, inside);
+        CHECK(behind > 0.5f, "%d: running at 4 m/s it should stream behind (%.3f)", by_hand, behind);
+
+        /* they stop, then are moved to the other end of the world, and the cape with them */
+        p3_body_set_velocity(hero, p3_v3_zero(), p3_v3_zero());
+        run(w, 1.0f);
+        p3_vec3 from = hero->position, to = p3_v3(30.0f, 0.85f, 20.0f);
+        p3_quat q = p3_q_axis_angle(p3_v3(0.0f, 1.0f, 0.0f), 2.0f);
+        p3_vec3 hem = p3_body_to_local(hero, p3_cloth_position(c, 24 * 15 + 7));
+        p3_body_set_transform(hero, to, p3_q_normalize(p3_q_mul(q, hero->orientation)));
+        p3_cloth_teleport(c, from, to, q);
+        CHECK(p3_len(p3_sub(p3_body_to_local(hero, p3_cloth_position(c, 24 * 15 + 7)), hem)) < 1e-3f, "%d: the hem moved on them", by_hand);
+        worst = 0.0f;
+        for (int i = 0; i < 30; i++) {
+            p3_world_step(w, DT);
+            worst = p3_maxf(worst, worst_stretch(c, &cd));
+        }
+        CHECK(worst < 1.2f, "%d: teleporting stretched it to %.3f", by_hand, worst);
+        p3_world_destroy(w);
+    }
+}
+
+static void test_cloth_flag(void)
+{
+    p3_world *w = new_world();
+    p3_cloth_def cd = sheet(12, 20, 0.8f, 1.4f, p3_v3(0.0f, 5.0f, 0.7f));
+    cd.orientation = p3_q_axis_angle(p3_v3(0.0f, 0.0f, 1.0f), 90.0f * DEG); /* upright, row 0 along the pole */
+    p3_cloth *c = p3_world_create_cloth(w, &cd);
+    for (int i = 0; i <= 12; i++) p3_cloth_attach(c, i, NULL);
+    run(w, 6.0f);
+    float calm = p3_cloth_position(c, 20 * 13 + 6).z;
+    p3_cloth_set_wind(c, p3_v3(1.0f, 0.0f, 15.0f));
+    float out = 0.0f, lo = 1e9f, hi = -1e9f, worst = 0.0f;
+    for (int i = 0; i < 600; i++) {
+        p3_world_step(w, DT);
+        p3_vec3 p = p3_cloth_position(c, 20 * 13 + 6);
+        if (i < 300) continue;
+        out += p.z / 300.0f;
+        lo = p3_minf(lo, p.x);
+        hi = p3_maxf(hi, p.x);
+        worst = p3_maxf(worst, worst_stretch(c, &cd));
+    }
+    CHECK(calm < 0.7f, "with no wind the flag hangs down (%.3f out)", calm);
+    CHECK(out > 1.0f, "a 15 m/s wind should hold it out (%.3f of 1.4)", out);
+    CHECK(worst < 1.25f && cloth_finite(c), "an edge stretched to %.3f", worst);
+    CHECK(c->awake, "a flag in the wind should not sleep (moved over %.4f m)", hi - lo);
+    /* a hurricane (41 m/s) does not break it */
+    p3_cloth_set_wind(c, p3_v3(20.0f, 5.0f, 35.0f));
+    run(w, 3.0f);
+    CHECK(cloth_finite(c) && p3_len(p3_sub(p3_cloth_position(c, 20 * 13 + 6), p3_cloth_position(c, 6))) < 2.0f, "torn by a hurricane (%.3f long)",
+          p3_len(p3_sub(p3_cloth_position(c, 20 * 13 + 6), p3_cloth_position(c, 6))));
+    p3_world_destroy(w);
+}
+
+static void test_cloth_targets(void)
+{
+    /* a tube around an animated body: the top held by it, the rest allowed further and further from the skin */
+    enum { AROUND = 24, DOWN = 12, N = AROUND * (DOWN + 1) };
+    static float skin[N * 3], moved[N * 3], allowed[N];
+    static uint16_t idx[AROUND * DOWN * 6];
+    for (int r = 0; r <= DOWN; r++)
+        for (int a = 0; a < AROUND; a++) {
+            float *p = &skin[(r * AROUND + a) * 3], s = sinf(2.0f * 3.14159265f * a / AROUND), k = cosf(2.0f * 3.14159265f * a / AROUND);
+            p[0] = 0.3f * k;
+            p[1] = 1.2f - 0.05f * r;
+            p[2] = 0.3f * s;
+            allowed[r * AROUND + a] = 0.01f * r;
+        }
+    int n = 0;
+    for (int r = 0; r < DOWN; r++)
+        for (int a = 0; a < AROUND; a++) {
+            uint16_t i0 = (uint16_t)(r * AROUND + a), i1 = (uint16_t)(r * AROUND + (a + 1) % AROUND);
+            uint16_t i2 = (uint16_t)(i0 + AROUND), i3 = (uint16_t)(i1 + AROUND);
+            idx[n++] = i0; idx[n++] = i1; idx[n++] = i2;
+            idx[n++] = i1; idx[n++] = i3; idx[n++] = i2;
+        }
+    p3_world *w = new_world();
+    p3_cloth_def cd = p3_cloth_def_default();
+    cd.positions = skin;
+    cd.vertex_count = N;
+    cd.indices = idx;
+    cd.index_size = 2;
+    cd.triangle_count = AROUND * DOWN * 2;
+    p3_cloth *c = p3_world_create_cloth(w, &cd);
+    float worst = 0.0f, held = 0.0f, loose = 0.0f;
+    for (int i = 0; i < 240; i++) {
+        float x = 0.3f * sinf(i * DT * 6.0f);
+        for (int k = 0; k < N; k++) {
+            moved[k * 3] = skin[k * 3] + x;
+            moved[k * 3 + 1] = skin[k * 3 + 1];
+            moved[k * 3 + 2] = skin[k * 3 + 2];
+        }
+        p3_cloth_set_targets(c, moved, 0, allowed);
+        p3_world_step(w, DT);
+        for (int k = 0; k < N; k++) {
+            float off = p3_len(p3_sub(p3_cloth_position(c, k), p3_v3(moved[k * 3], moved[k * 3 + 1], moved[k * 3 + 2])));
+            worst = p3_maxf(worst, off - allowed[k]);
+            if (k < AROUND) held = p3_maxf(held, off);
+            else loose = p3_maxf(loose, off);
+        }
+    }
+    CHECK(held < 1e-4f, "a held vertex was %.5f from its target", held);
+    CHECK(worst < 1e-3f, "a vertex went %.5f further than allowed", worst);
+    CHECK(loose > 0.03f, "the loose part should swing (%.4f)", loose);
+    /* the same targets again and again let it sleep */
+    for (int i = 0; i < 600; i++) {
+        p3_cloth_set_targets(c, moved, 0, allowed);
+        p3_world_step(w, DT);
+    }
+    CHECK(!c->awake, "standing still it should sleep");
+    /* and the vertices can be written into a renderer's array */
+    struct { float p[3], uv[2], n[3]; } v[N];
+    p3_cloth_write(c, v[0].p, sizeof v[0], v[0].n, sizeof v[0]);
+    p3_vec3 at = p3_cloth_position(c, 100);
+    CHECK(v[100].p[0] == at.x && v[100].p[1] == at.y && v[100].p[2] == at.z, "p3_cloth_write wrote another place");
+    CHECK(fabsf(v[100].n[0] * v[100].n[0] + v[100].n[1] * v[100].n[1] + v[100].n[2] * v[100].n[2] - 1.0f) < 1e-3f, "normal not of unit length");
+    p3_world_destroy(w);
+}
+
+/* how close two vertices come that are not neighbours in the sheet */
+static float closest_pair(const p3_cloth *c, float rest)
+{
+    float best = 1e9f;
+    for (int i = 0; i < c->particle_count; i++)
+        for (int j = i + 1; j < c->particle_count; j++)
+            if (p3_len(p3_sub(grid_positions[i], grid_positions[j])) > rest)
+                best = p3_minf(best, p3_len(p3_sub(c->positions[i], c->positions[j])));
+    return best;
+}
+
+static void test_cloth_self(void)
+{
+    float closest[2], height[2];
+    for (int on = 0; on < 2; on++) {
+        p3_world *w = new_world();
+        ground(w);
+        /* an upright strip let go falls in folds on itself */
+        p3_cloth_def cd = sheet(8, 40, 0.24f, 1.2f, p3_v3(0.0f, 0.65f, 0.0f));
+        cd.orientation = hanging();
+        cd.self_distance = on ? 0.028f : 0.0f;
+        p3_cloth *c = p3_world_create_cloth(w, &cd);
+        run(w, 6.0f);
+        CHECK(cloth_finite(c) && worst_stretch(c, &cd) < 1.2f, "stretched to %.3f", worst_stretch(c, &cd));
+        closest[on] = closest_pair(c, 0.045f);
+        height[on] = c->aabb_max.y;
+        p3_world_destroy(w);
+    }
+    CHECK(closest[1] > 0.02f && closest[0] < closest[1], "vertices come within %.4f m, without self_distance %.4f", closest[1], closest[0]);
+    CHECK(height[1] > height[0], "the heap is %.3f high, without self_distance %.3f", height[1], height[0]);
+}
+
+static void test_cloth_wakes(void)
+{
+    p3_world *w = new_world();
+    p3_body *shelf = add(w, P3_STATIC, p3_box(p3_v3(1.0f, 0.1f, 1.0f)), p3_v3(0.0f, 1.0f, 0.0f), p3_q_identity());
+    ground(w);
+    p3_cloth_def cd = sheet(10, 10, 0.8f, 0.8f, p3_v3(0.0f, 1.12f, 0.0f));
+    p3_cloth *c = p3_world_create_cloth(w, &cd);
+    run(w, 3.0f);
+    CHECK(!c->awake && p3_world_get_stats(w).awake_cloths == 0 && p3_world_get_stats(w).cloths == 1, "a rag on a shelf should sleep");
+    add(w, P3_DYNAMIC, p3_box(p3_v3(0.1f, 0.1f, 0.1f)), p3_v3(0.0f, 1.6f, 0.0f), p3_q_identity());
+    run(w, 0.5f);
+    CHECK(c->awake, "a box that lands on it should wake it");
+    run(w, 5.0f);
+    CHECK(!c->awake, "and let it sleep again");
+    p3_body_set_transform(shelf, p3_v3(5.0f, 1.0f, 0.0f), p3_q_identity());
+    run(w, 3.0f);
+    CHECK(p3_cloth_position(c, 60).y < 0.3f, "the shelf taken away, it stays at %.3f", p3_cloth_position(c, 60).y);
+    run(w, 3.0f);
+    CHECK(!c->awake, "it should sleep on the ground");
+    p3_world_set_gravity(w, p3_v3(0.0f, 3.0f, 0.0f));
+    run(w, 1.0f);
+    CHECK(p3_cloth_position(c, 60).y > 0.5f, "gravity turned round, it stays at %.3f", p3_cloth_position(c, 60).y);
+    p3_world_destroy_cloth(w, c);
+    CHECK(p3_world_cloth(w, 0) == NULL && p3_world_get_stats(w).cloths == 1, "destroyed");
+    p3_world_step(w, DT);
+    CHECK(p3_world_get_stats(w).cloths == 0, "no cloth left");
+
+    /* layers: one falls through a shelf it does not collide with */
+    p3_world_set_gravity(w, p3_v3(0.0f, -9.81f, 0.0f));
+    cd.position = p3_v3(5.0f, 1.3f, 0.0f);
+    cd.layer = 2;
+    p3_body_set_filter(shelf, 1, ~2u);
+    c = p3_world_create_cloth(w, &cd);
+    run(w, 2.0f);
+    CHECK(p3_cloth_position(c, 60).y < 0.5f, "it should fall through the shelf (%.3f)", p3_cloth_position(c, 60).y);
+    cd.triangle_count = 0;
+    CHECK(p3_world_create_cloth(w, &cd) == NULL, "a cloth without triangles");
+    p3_world_clear(w);
+    CHECK(p3_world_cloth(w, 0) == NULL, "cleared");
+    p3_world_destroy(w);
+}
+
+static void test_cloth_misc(void)
+{
+    /* two halves with their own vertices along the seam hold together */
+    float pos[8][3] = { { 0, 0, 0 }, { 0, 0, 1 }, { 1, 0, 0 }, { 1, 0, 1 }, { 1, 0, 0 }, { 1, 0, 1 }, { 2, 0, 0 }, { 2, 0, 1 } };
+    uint32_t idx[12] = { 0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7 };
+    p3_world *w = new_world();
+    p3_cloth_def cd = p3_cloth_def_default();
+    cd.positions = pos[0];
+    cd.vertex_count = 8;
+    cd.indices = idx;
+    cd.triangle_count = 4;
+    p3_cloth *c = p3_world_create_cloth(w, &cd);
+    CHECK(c->particle_count == 6 && c->vertex_particle[2] == c->vertex_particle[4], "8 vertices are %d particles", c->particle_count);
+    p3_cloth_attach(c, 0, NULL);
+    p3_cloth_attach(c, 1, NULL);
+    run(w, 2.0f);
+    CHECK(p3_len(p3_cloth_position(c, 6)) < 2.1f, "the far half came off");
+    p3_world_destroy(w);
+
+    /* 10 km from the origin it still hangs and falls as it should */
+    w = new_world();
+    cd = sheet(10, 10, 1.0f, 1.0f, p3_v3(10000.0f, 100.0f, -10000.0f));
+    c = p3_world_create_cloth(w, &cd);
+    run(w, 3.0f);
+    float expected = sqrtf(2.0f * cd.density * 9.81f / (1.2f * cd.drag)), v = -p3_cloth_velocity(c, 60).y;
+    CHECK(fabsf(v - expected) < 0.05f * expected, "far away it falls at %.3f m/s, expected %.3f", v, expected);
+    CHECK(worst_stretch(c, &cd) < 1.03f, "and stretches to %.3f", worst_stretch(c, &cd));
+    p3_world_destroy(w);
+
+    /* the same scene twice: the same bits */
+    p3_vec3 end[2][31 * 31];
+    p3_vec3 ball_end[2];
+    for (int k = 0; k < 2; k++) {
+        w = new_world();
+        ground(w);
+        cd = sheet(30, 30, 1.5f, 1.5f, p3_v3(0.0f, 1.5f, 0.0f));
+        cd.self_distance = 0.04f;
+        cd.wind = p3_v3(2.0f, 0.0f, 1.0f);
+        c = p3_world_create_cloth(w, &cd);
+        p3_cloth_attach(c, 0, NULL);
+        p3_cloth_attach(c, 30, NULL);
+        p3_body *ball = add(w, P3_DYNAMIC, p3_sphere(0.15f), p3_v3(0.1f, 2.0f, 0.2f), p3_q_identity());
+        run(w, 4.0f);
+        memcpy(end[k], c->positions, sizeof end[k]);
+        ball_end[k] = ball->position;
+        p3_world_destroy(w);
+    }
+    CHECK(!memcmp(end[0], end[1], sizeof end[0]) && !memcmp(&ball_end[0], &ball_end[1], sizeof ball_end[0]), "two runs differ");
+}
+
+/* p3dsr_tests cloth: only the tests with cloth in their names. p3dsr_tests 2/6: the third of six parts of the suite,
+   0/6 .. 5/6, to run them side by side */
+int main(int argc, char **argv)
+{
+    int part = 0, parts = 1;
+    const char *name = argc > 1 && sscanf(argv[1], "%d/%d", &part, &parts) != 2 ? argv[1] : "";
+    if (parts < 1) parts = 1;
     struct { const char *name; void (*run)(void); } tests[] = {
         { "sphere rests on a box", test_sphere_rests },
         { "box rests flat", test_box_rests_flat },
@@ -1838,10 +2402,29 @@ int main(void)
         { "collision layers and masks", test_layers },
         { "sensors", test_sensor },
         { "centre of mass", test_center_of_mass },
+        { "cloth: terminal velocity in air", test_cloth_terminal_velocity },
+        { "cloth: stretch under its own weight", test_cloth_stretch },
+        { "cloth: a clamped strip bends (w L^4 / 8 D)", test_cloth_bend },
+        { "cloth: keeps a folded rest shape", test_cloth_fold },
+        { "cloth: sliding on a slope", test_cloth_slope },
+        { "cloth: drapes over a sphere and sleeps", test_cloth_on_sphere },
+        { "cloth: drapes over a capsule and sleeps", test_cloth_on_capsule },
+        { "cloth: drapes over a box and sleeps", test_cloth_on_box },
+        { "cloth: drapes over a cylinder and sleeps", test_cloth_on_cylinder },
+        { "cloth: drapes over a terrain and sleeps", test_cloth_on_terrain },
+        { "cloth: a ball in a hammock", test_cloth_hammock },
+        { "cloth: momentum, a weight hung on it", test_cloth_momentum },
+        { "cloth: cape on a moving character", test_cloth_cape },
+        { "cloth: flag in the wind", test_cloth_flag },
+        { "cloth: targets of a skinned mesh", test_cloth_targets },
+        { "cloth: folded on itself", test_cloth_self },
+        { "cloth: waking", test_cloth_wakes },
+        { "cloth: welded seams, far away, determinism", test_cloth_misc },
     };
     int count = (int)(sizeof tests / sizeof tests[0]);
     for (int i = 0; i < count; i++) {
         int before = failures;
+        if (i % parts != part || !strstr(tests[i].name, name)) continue;
         printf("%-48s", tests[i].name);
         fflush(stdout);
         tests[i].run();

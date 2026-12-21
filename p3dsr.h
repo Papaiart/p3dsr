@@ -12,6 +12,8 @@
  *     position correction, substeps
  *   - joints: ball, hinge, slider, fixed and distance (rod, rope, spring), with limits, motors and friction
  *   - vehicles: ray cast wheels with suspension, tyre grip (a friction circle), drive, brakes and steering
+ *   - cloth: flags, capes, clothes and rags, attached to bodies or to an animated mesh, in the wind, colliding with
+ *     every shape and with themselves
  *   - sweep and prune broadphase, islands that fall asleep and wake up together
  *   - ray casts against the whole world, or the layers a mask lets through
  *
@@ -359,6 +361,92 @@ float p3_vehicle_speed(const p3_vehicle *vehicle);
    in chassis-local axes around its centre */
 void p3_vehicle_wheel_transform(const p3_vehicle *vehicle, int wheel, p3_vec3 *position, p3_quat *orientation);
 
+/* ---- cloth ------------------------------------------------------------------------------------------------ */
+
+/*
+ * Flags, capes, clothes and rags: a triangle mesh that stretches a little, folds easily, falls, catches the wind and
+ * lies on the bodies. Its vertices collide with every shape (and, with self_distance, with each other), rub on what
+ * they touch, and push dynamic bodies back: a ball lands in a hammock. Hold it by vertices:
+ *   p3_cloth_attach       to a body (a cape on its wearer, a flag on its pole) or to a point of the world
+ *   p3_cloth_set_target   to a point you move, or within a distance of it (clothes: the skinned position, a few
+ *                         centimetres where they lie close to the body, more where they hang loose)
+ * Vertices are numbered as in the definition's positions. Those at exactly the same place are one particle, so a
+ * renderer's mesh with its vertices doubled along a texture's seam does not come apart there.
+ */
+typedef struct {
+    const float *positions;     /* the shape it wants to have: 3 floats per vertex. Copied, as are the indices */
+    int stride;                 /* bytes from one vertex to the next, 0 = tightly packed */
+    int vertex_count;
+    const void *indices;        /* 3 per triangle */
+    int index_size;             /* 2 (uint16_t) or 4 (uint32_t), default 4 */
+    int triangle_count;
+    p3_vec3 position;           /* where the positions' origin is in the world, and how they are turned */
+    p3_quat orientation;
+    float density;              /* kg / m^2: silk 0.08, cotton 0.2, denim 0.4, leather 1 */
+    float stretch_stiffness;    /* N/m: the pull per metre of width that would double its length */
+    float bend_stiffness;       /* N m: silk 1e-6, cotton 2e-5, leather 1e-3 */
+    float damping;              /* fraction of the velocity lost per second */
+    float viscosity;            /* m^2 / s: how soon it stops swaying and trembling in itself, 0.01 lively, 0.2 lazy */
+    float drag;                 /* how much it feels the air, 0 = not at all */
+    float gravity_scale;
+    float thickness;            /* how far it stays from what it lies on, metres */
+    float friction;             /* combined with a body's as two bodies' are */
+    float self_distance;        /* keeps vertices this far from each other, about an edge's length; 0 = off */
+    int substeps;               /* per substep of the world; more stretch less */
+    int push_bodies;            /* 0: dynamic bodies move the cloth, but it does not move them */
+    int can_sleep;
+    p3_vec3 wind;               /* m/s */
+    uint32_t layer, mask;       /* as a body's */
+    void *user;
+} p3_cloth_def;
+
+p3_cloth_def p3_cloth_def_default(void);
+
+typedef struct p3_cloth {
+    /* settings: change freely, then p3_cloth_wake */
+    float stretch_stiffness, bend_stiffness, damping, viscosity, drag, gravity_scale, thickness, friction, self_distance;
+    int substeps, push_bodies, can_sleep;
+    uint32_t layer, mask;
+    void *user;
+    /* read */
+    p3_vec3 wind;               /* change through p3_cloth_set_wind */
+    float density, mass;
+    int awake;
+    p3_vec3 aabb_min, aabb_max;
+    int vertex_count, triangle_count; /* triangles with no area are left out */
+    int particle_count;
+    p3_vec3 *positions, *normals; /* per particle, in the world, as the last step left them */
+    int *vertex_particle;       /* the particle of each vertex */
+    /* internal */
+    int index, in_use;
+    struct p3__cloth_data *data;
+} p3_cloth;
+
+/* A flat rectangle about the origin on the XZ plane, facing up, for a p3_cloth_def: fills (columns + 1) * (rows + 1)
+   positions, row by row from -z and each row from -x, and columns * rows * 6 indices. */
+void p3_cloth_grid(int columns, int rows, float width, float height, p3_vec3 *positions, uint32_t *indices);
+
+/* Holds a vertex where it now is on a body, which takes the cloth's pull if it is dynamic, or (NULL) in the world.
+   Destroying the body lets the vertex go. */
+void p3_cloth_attach(p3_cloth *cloth, int vertex, p3_body *body);
+void p3_cloth_release(p3_cloth *cloth, int vertex); /* free again: no longer attached, no target */
+/* Keeps a vertex within max_distance of a point in the world, 0 = at it. Call it before each step as the point moves:
+   the cloth goes there smoothly during the step. */
+void p3_cloth_set_target(p3_cloth *cloth, int vertex, p3_vec3 point, float max_distance);
+/* The same for every vertex at once, from a skinned mesh's positions. max_distances: one per vertex, a negative one
+   leaves its vertex as it is; NULL holds them all. */
+void p3_cloth_set_targets(p3_cloth *cloth, const float *positions, int stride, const float *max_distances);
+void p3_cloth_set_wind(p3_cloth *cloth, p3_vec3 wind); /* wakes it if the wind changed */
+void p3_cloth_wake(p3_cloth *cloth);
+/* Moves the whole cloth at once, for a wearer that jumps to another place: what was at from is at to, turned by
+   rotation about it. Without it the attached vertices would drag the rest there. */
+void p3_cloth_teleport(p3_cloth *cloth, p3_vec3 from, p3_vec3 to, p3_quat rotation);
+p3_vec3 p3_cloth_position(const p3_cloth *cloth, int vertex);
+p3_vec3 p3_cloth_velocity(const p3_cloth *cloth, int vertex);
+/* Writes every vertex's position and normal into a renderer's vertex array (strides in bytes, 0 = tightly packed;
+   either pointer may be NULL). */
+void p3_cloth_write(const p3_cloth *cloth, float *positions, int position_stride, float *normals, int normal_stride);
+
 /* ---- world ------------------------------------------------------------------------------------------------ */
 
 typedef struct {
@@ -366,6 +454,7 @@ typedef struct {
     int max_bodies;
     int max_joints;
     int max_vehicles;
+    int max_cloths;
     int substeps;               /* each p3_world_step runs this many steps of dt / substeps */
     int velocity_iterations;
     int relax_iterations;       /* after the positions move: take the push-out velocity back out of the bodies */
@@ -388,7 +477,7 @@ typedef struct {
 } p3_raycast_hit;
 
 typedef struct {
-    int bodies, awake_bodies, pairs, manifolds, contacts, joints, vehicles;
+    int bodies, awake_bodies, pairs, manifolds, contacts, joints, vehicles, cloths, awake_cloths;
     double step_ms;
 } p3_world_stats;
 
@@ -397,7 +486,7 @@ void p3_world_destroy(p3_world *world);
 /* NULL when the world is full or the definition is invalid (a dynamic mesh, a shape with no size) */
 p3_body *p3_world_create_body(p3_world *world, const p3_body_def *def);
 void p3_world_destroy_body(p3_world *world, p3_body *body);
-void p3_world_clear(p3_world *world); /* destroys every body and joint */
+void p3_world_clear(p3_world *world); /* destroys every body, joint, vehicle and cloth */
 void p3_world_step(p3_world *world, float dt);
 
 /* NULL when the world has max_joints already or the definition is invalid (no dynamic body, a == b, no axis for
@@ -411,7 +500,12 @@ void p3_world_destroy_joint(p3_world *world, p3_joint *joint);
 p3_vehicle *p3_world_create_vehicle(p3_world *world, const p3_vehicle_def *def);
 void p3_world_destroy_vehicle(p3_world *world, p3_vehicle *vehicle);
 
-/* bodies (joints, vehicles) by slot, with gaps where they were destroyed (NULL); a new one takes the first free
+/* NULL when the world has max_cloths already, the definition is invalid (no triangle with an area, no density) or there
+   is no memory. */
+p3_cloth *p3_world_create_cloth(p3_world *world, const p3_cloth_def *def);
+void p3_world_destroy_cloth(p3_world *world, p3_cloth *cloth);
+
+/* bodies (joints, vehicles, cloths) by slot, with gaps where they were destroyed (NULL); a new one takes the first free
    slot, so the order is the creation order only while nothing has been destroyed */
 int p3_world_body_capacity(const p3_world *world);
 p3_body *p3_world_body(p3_world *world, int index);
@@ -419,6 +513,8 @@ int p3_world_joint_capacity(const p3_world *world);
 p3_joint *p3_world_joint(p3_world *world, int index);
 int p3_world_vehicle_capacity(const p3_world *world);
 p3_vehicle *p3_world_vehicle(p3_world *world, int index);
+int p3_world_cloth_capacity(const p3_world *world);
+p3_cloth *p3_world_cloth(p3_world *world, int index);
 
 /* the contacts of the last step, and the sensors' overlaps; none between two bodies that sleep.
    p3_world_destroy_body drops those of the body it destroys. */

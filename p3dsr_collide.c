@@ -120,7 +120,7 @@ static p3_vec3 closest_on_segment(p3_vec3 p, p3_vec3 a, p3_vec3 b)
 }
 
 /* Ericson 5.1.5 */
-static p3_vec3 closest_on_triangle(p3_vec3 p, p3_vec3 a, p3_vec3 b, p3_vec3 c)
+p3_vec3 p3__closest_on_triangle(p3_vec3 p, p3_vec3 a, p3_vec3 b, p3_vec3 c)
 {
     p3_vec3 ab = p3_sub(b, a), ac = p3_sub(c, a), ap = p3_sub(p, a);
     float d1 = p3_dot(ab, ap), d2 = p3_dot(ac, ap);
@@ -162,7 +162,7 @@ static p3_vec3 closest_on_target(const convex_target *x, p3_vec3 p)
     if (x->kind == 0)
         return p3_v3(p3_clampf(p.x, -x->h.x, x->h.x), p3_clampf(p.y, -x->h.y, x->h.y), p3_clampf(p.z, -x->h.z, x->h.z));
     if (x->kind == 2) return closest_on_cylinder(p, x->h.x, x->h.y);
-    return closest_on_triangle(p, x->a, x->b, x->c);
+    return p3__closest_on_triangle(p, x->a, x->b, x->c);
 }
 
 /* how far a box or cylinder target reaches along the unit direction l */

@@ -38,6 +38,11 @@ struct p3_world {
     p3_body ground;          /* what a joint with no second body is joined to: static, at the origin */
     p3_vehicle *vehicles;
     int vehicle_capacity, vehicle_count;
+    p3_cloth *cloths;
+    int cloth_capacity, cloth_count;
+    p3__pose *seen;          /* where the cloths last saw each body, */
+    p3__pose *seeing;        /* where they see it now, */
+    p3__pose *lag;           /* and how p3_body_set_transform moved it before this step: undone, then eased in */
     int *scratch;            /* the triangles of a mesh near a body; grows when a body touches more */
     int scratch_capacity;
     p3_world_stats stats;
@@ -121,6 +126,7 @@ p3_world_def p3_world_def_default(void)
     d.max_bodies = 1024;
     d.max_joints = 1024;
     d.max_vehicles = 16;
+    d.max_cloths = 64;
     d.substeps = 2;
     d.velocity_iterations = 8;
     d.relax_iterations = 3;
@@ -378,7 +384,13 @@ p3_world *p3_world_create(const p3_world_def *def)
     w->joints = (p3_joint *)calloc((size_t)(w->joint_capacity > 0 ? w->joint_capacity : 1), sizeof *w->joints);
     w->vehicle_capacity = d.max_vehicles > 0 ? d.max_vehicles : 0;
     w->vehicles = (p3_vehicle *)calloc((size_t)(w->vehicle_capacity > 0 ? w->vehicle_capacity : 1), sizeof *w->vehicles);
-    if (!w->bodies || !w->order || !w->scratch || !w->parent || !w->island_sleep || !w->island_awake || !w->joints || !w->vehicles) {
+    w->cloth_capacity = d.max_cloths > 0 ? d.max_cloths : 0;
+    w->cloths = (p3_cloth *)calloc((size_t)(w->cloth_capacity > 0 ? w->cloth_capacity : 1), sizeof *w->cloths);
+    w->seen = (p3__pose *)malloc(sizeof *w->seen * (size_t)w->capacity);
+    w->seeing = (p3__pose *)malloc(sizeof *w->seeing * (size_t)w->capacity);
+    w->lag = (p3__pose *)malloc(sizeof *w->lag * (size_t)w->capacity);
+    if (!w->bodies || !w->order || !w->scratch || !w->parent || !w->island_sleep || !w->island_awake || !w->joints || !w->vehicles ||
+        !w->cloths || !w->seen || !w->seeing || !w->lag) {
         p3_world_destroy(w);
         return NULL;
     }
@@ -404,7 +416,19 @@ void p3_world_destroy(p3_world *world)
     free(world->island_awake);
     free(world->joints);
     free(world->vehicles);
+    if (world->cloths)
+        for (int i = 0; i < world->cloth_capacity; i++) p3__cloth_free(&world->cloths[i]);
+    free(world->cloths);
+    free(world->seen);
+    free(world->seeing);
+    free(world->lag);
     free(world);
+}
+
+static void see_body(p3_world *w, int index)
+{
+    w->seen[index].p = w->bodies[index].position;
+    w->seen[index].q = w->bodies[index].orientation;
 }
 
 p3_body *p3_world_create_body(p3_world *world, const p3_body_def *def)
@@ -452,6 +476,7 @@ p3_body *p3_world_create_body(p3_world *world, const p3_body_def *def)
         b->awake = 1;
     }
     update_derived(b);
+    see_body(world, slot);
     world->body_count++;
     return b;
 }
@@ -463,6 +488,12 @@ static int bounds_touch(const p3_body *a, const p3_body *b, float margin)
            a->aabb_min.z <= b->aabb_max.z + margin && a->aabb_max.z + margin >= b->aabb_min.z;
 }
 
+static int bounds_touch_cloth(p3_vec3 min, p3_vec3 max, const p3_cloth *c, float margin)
+{
+    return min.x <= c->aabb_max.x + margin && max.x + margin >= c->aabb_min.x && min.y <= c->aabb_max.y + margin &&
+           max.y + margin >= c->aabb_min.y && min.z <= c->aabb_max.z + margin && max.z + margin >= c->aabb_min.z;
+}
+
 void p3_world_destroy_body(p3_world *world, p3_body *body)
 {
     if (!body || !body->in_use) return;
@@ -472,6 +503,12 @@ void p3_world_destroy_body(p3_world *world, p3_body *body)
         if (!v->in_use) continue;
         if (v->chassis == body) p3_world_destroy_vehicle(world, v);
         else p3__vehicle_forget(v, body);
+    }
+    for (int i = 0; i < world->cloth_capacity; i++) {
+        p3_cloth *c = &world->cloths[i];
+        if (!c->in_use) continue;
+        p3__cloth_forget(c, body);
+        if (bounds_touch_cloth(body->aabb_min, body->aabb_max, c, world->def.contact_margin)) p3_cloth_wake(c);
     }
     /* whatever rested on it must fall */
     for (int i = 0; i < world->capacity; i++) {
@@ -499,9 +536,11 @@ void p3_world_clear(p3_world *world)
     for (int i = 0; i < world->capacity; i++) world->bodies[i].in_use = 0;
     for (int i = 0; i < world->joint_capacity; i++) world->joints[i].in_use = 0;
     for (int i = 0; i < world->vehicle_capacity; i++) world->vehicles[i].in_use = 0;
+    for (int i = 0; i < world->cloth_capacity; i++) p3__cloth_free(&world->cloths[i]);
     world->body_count = 0;
     world->joint_count = 0;
     world->vehicle_count = 0;
+    world->cloth_count = 0;
     world->manifolds.count = 0;
     world->previous.count = 0;
 }
@@ -527,6 +566,8 @@ void p3_world_set_gravity(p3_world *world, p3_vec3 gravity)
     world->def.gravity = gravity;
     for (int i = 0; i < world->capacity; i++)
         if (world->bodies[i].in_use) p3_body_wake(&world->bodies[i]); /* a resting body must feel the change */
+    for (int i = 0; i < world->cloth_capacity; i++)
+        if (world->cloths[i].in_use) p3_cloth_wake(&world->cloths[i]);
 }
 
 p3_vec3 p3_world_gravity(const p3_world *world) { return world->def.gravity; }
@@ -718,6 +759,92 @@ p3_vehicle *p3_world_vehicle(p3_world *world, int index)
 
 static int vehicle_awake(const p3_vehicle *v) { return v->in_use && v->chassis->awake; }
 
+/* ------------------------------------------------------------------------------------------------------------ */
+/* cloth (the simulation is in p3dsr_cloth.c)                                                                     */
+/* ------------------------------------------------------------------------------------------------------------ */
+
+p3_cloth *p3_world_create_cloth(p3_world *world, const p3_cloth_def *def)
+{
+    int slot = -1;
+    for (int i = 0; i < world->cloth_capacity; i++)
+        if (!world->cloths[i].in_use) { slot = i; break; }
+    if (slot < 0 || !p3__cloth_init(&world->cloths[slot], def)) return NULL;
+    world->cloths[slot].index = slot;
+    if (world->cloth_count++ == 0) /* nobody has been looking at the bodies */
+        for (int i = 0; i < world->capacity; i++)
+            if (world->bodies[i].in_use) see_body(world, i);
+    return &world->cloths[slot];
+}
+
+void p3_world_destroy_cloth(p3_world *world, p3_cloth *cloth)
+{
+    if (!cloth || !cloth->in_use) return;
+    for (int i = 0; i < world->capacity; i++) { /* what lay in it or hung from it falls */
+        p3_body *b = &world->bodies[i];
+        if (!b->in_use || b->type != P3_DYNAMIC || b->awake) continue;
+        if (bounds_touch_cloth(b->aabb_min, b->aabb_max, cloth, world->def.contact_margin) || p3__cloth_attached(cloth, b))
+            p3_body_wake(b);
+    }
+    p3__cloth_free(cloth);
+    world->cloth_count--;
+}
+
+int p3_world_cloth_capacity(const p3_world *world) { return world->cloth_capacity; }
+
+p3_cloth *p3_world_cloth(p3_world *world, int index)
+{
+    if (index < 0 || index >= world->cloth_capacity || !world->cloths[index].in_use) return NULL;
+    return &world->cloths[index];
+}
+
+/* Before the step: how far each body is from where the cloths last saw it. Only p3_body_set_transform moves one between
+   steps, a character driven by its animation for one. The cloths see that move spread over the whole step, instead of
+   a jump in its first substep. */
+static void begin_cloths(p3_world *w)
+{
+    if (!w->cloth_count) return;
+    for (int i = 0; i < w->capacity; i++) {
+        const p3_body *b = &w->bodies[i];
+        if (!b->in_use) continue;
+        w->lag[i].p = p3_sub(w->seen[i].p, b->position);
+        w->lag[i].q = p3_q_identity();
+        const p3_quat *s = &w->seen[i].q, *q = &b->orientation;
+        if (s->x == q->x && s->y == q->y && s->z == q->z && s->w == q->w) continue;
+        w->lag[i].q = p3_q_mul(*s, p3_q_conj(*q));
+        if (w->lag[i].q.w < 0.0f) w->lag[i].q = p3_q(-w->lag[i].q.x, -w->lag[i].q.y, -w->lag[i].q.z, -w->lag[i].q.w);
+    }
+}
+
+static void step_cloths(p3_world *w, float h, int substep)
+{
+    if (!w->cloth_count) return;
+    float begin = (float)substep / (float)w->def.substeps, end = (float)(substep + 1) / (float)w->def.substeps;
+    for (int i = 0; i < w->capacity; i++) {
+        const p3_body *b = &w->bodies[i];
+        if (!b->in_use) continue;
+        float left = 1.0f - end;
+        const p3_quat *l = &w->lag[i].q;
+        w->seeing[i].p = p3_madd(b->position, w->lag[i].p, left);
+        w->seeing[i].q = p3_q_normalize(p3_q_mul(p3_q(l->x * left, l->y * left, l->z * left, 1.0f + (l->w - 1.0f) * left),
+                                                 b->orientation));
+    }
+    for (int i = 0; i < w->cloth_capacity; i++)
+        if (w->cloths[i].in_use)
+            p3__cloth_step(&w->cloths[i], &w->def, w->bodies, w->capacity, w->seen, w->seeing, h, begin, end);
+    p3__pose *swap = w->seen;
+    w->seen = w->seeing;
+    w->seeing = swap;
+}
+
+static void finish_cloths(p3_world *w)
+{
+    if (!w->cloth_count) return;
+    for (int i = 0; i < w->capacity; i++)
+        if (w->bodies[i].in_use) see_body(w, i);
+    for (int i = 0; i < w->cloth_capacity; i++)
+        if (w->cloths[i].in_use) p3__cloth_finish(&w->cloths[i]);
+}
+
 /* a joint between them that keeps them from colliding */
 static int joined(const p3_world *w, const p3_body *a, const p3_body *b)
 {
@@ -740,13 +867,6 @@ static int joint_awake(const p3_joint *j)
 /* ------------------------------------------------------------------------------------------------------------ */
 /* broad phase                                                                                                  */
 /* ------------------------------------------------------------------------------------------------------------ */
-
-static int moving(const p3_body *b)
-{
-    if (b->type == P3_DYNAMIC) return b->awake;
-    if (b->type == P3_KINEMATIC) return p3_len2(b->linear_velocity) > 0.0f || p3_len2(b->angular_velocity) > 0.0f;
-    return 0;
-}
 
 /* each entry carries its own key, so the comparison needs no global and worlds can step on several threads */
 static int by_min_x(const void *x, const void *y)
@@ -816,7 +936,7 @@ static void find_pairs(p3_world *w, float h)
                 if (!sensor_active(a) && !sensor_active(b)) continue;
             } else {
                 if (a->type != P3_DYNAMIC && b->type != P3_DYNAMIC) continue;
-                if (!moving(a) && !moving(b)) continue;
+                if (!p3__moving(a) && !p3__moving(b)) continue;
             }
             if (!bounds_touch(a, b, w->def.contact_margin + a->speculative + b->speculative)) continue;
             if (a->joint_list >= 0 && b->joint_list >= 0 && joined(w, a, b)) continue;
@@ -946,14 +1066,14 @@ static void wake_islands(p3_world *w)
         if (m->sensor) continue;
         const p3_body *k = m->a->type == P3_KINEMATIC ? m->a : m->b->type == P3_KINEMATIC ? m->b : NULL;
         const p3_body *d = k == m->a ? m->b : m->a;
-        if (k && d->type == P3_DYNAMIC && moving(k)) w->island_awake[d->island] = 2;
+        if (k && d->type == P3_DYNAMIC && p3__moving(k)) w->island_awake[d->island] = 2;
     }
     for (int i = 0; i < w->joint_capacity; i++) {
         const p3_joint *j = &w->joints[i];
         if (!j->in_use || !j->a) continue;
         const p3_body *k = j->a->type == P3_KINEMATIC ? j->a : j->b->type == P3_KINEMATIC ? j->b : NULL;
         const p3_body *d = k == j->a ? j->b : j->a;
-        if (k && d->type == P3_DYNAMIC && moving(k)) w->island_awake[d->island] = 2;
+        if (k && d->type == P3_DYNAMIC && p3__moving(k)) w->island_awake[d->island] = 2;
     }
     for (int i = 0; i < w->vehicle_capacity; i++) {
         p3_vehicle *v = &w->vehicles[i];
@@ -965,7 +1085,7 @@ static void wake_islands(p3_world *w)
                 w->island_awake[v->chassis->island] = 1; /* the inputs changed */
             memcpy(wh->last_input, input, sizeof input);
             if (wh->drive_torque != 0.0f) w->island_awake[v->chassis->island] = 2; /* driven: stays awake */
-            if (wh->contact && wh->ground->type == P3_KINEMATIC && moving(wh->ground))
+            if (wh->contact && wh->ground->type == P3_KINEMATIC && p3__moving(wh->ground))
                 w->island_awake[v->chassis->island] = 2;
         }
     }
@@ -1121,7 +1241,7 @@ static void correct_joints(p3_world *w)
 /* the step                                                                                                     */
 /* ------------------------------------------------------------------------------------------------------------ */
 
-static void substep(p3_world *w, float h)
+static void substep(p3_world *w, float h, int index)
 {
     const p3_world_def *d = &w->def;
 
@@ -1239,7 +1359,10 @@ static void substep(p3_world *w, float h)
         }
     }
 
-    /* 7. islands fall asleep together */
+    /* 7. the cloths follow the bodies; what they push them with counts from the next substep on */
+    step_cloths(w, h, index);
+
+    /* 8. islands fall asleep together */
     sleep_islands(w);
     for (int i = 0; i < w->vehicle_capacity; i++) {
         p3_vehicle *v = &w->vehicles[i];
@@ -1272,6 +1395,12 @@ static void wake_around_moved(p3_world *w)
         p3_body *m = &w->bodies[i];
         if (!m->in_use || !m->moved) continue;
         m->moved = 0;
+        for (int j = 0; j < w->cloth_capacity; j++) {
+            p3_cloth *c = &w->cloths[j];
+            if (c->in_use && !c->awake &&
+                (bounds_touch_cloth(m->moved_min, m->moved_max, c, margin) || p3__cloth_attached(c, m)))
+                p3_cloth_wake(c);
+        }
         for (int j = 0; j < w->capacity; j++) {
             p3_body *o = &w->bodies[j];
             if (!o->in_use || o->type != P3_DYNAMIC || o->awake) continue;
@@ -1288,8 +1417,10 @@ void p3_world_step(p3_world *world, float dt)
     if (dt <= 0.0f) return;
     double begin = seconds_now();
     float h = dt / (float)world->def.substeps;
+    begin_cloths(world);
     wake_around_moved(world);
-    for (int s = 0; s < world->def.substeps; s++) substep(world, h);
+    for (int s = 0; s < world->def.substeps; s++) substep(world, h, s);
+    finish_cloths(world);
     for (int i = 0; i < world->capacity; i++) {
         p3_body *b = &world->bodies[i];
         b->force = b->torque = p3_v3_zero();
@@ -1302,6 +1433,10 @@ void p3_world_step(p3_world *world, float dt)
         if (world->bodies[i].in_use && world->bodies[i].type == P3_DYNAMIC && world->bodies[i].awake) st->awake_bodies++;
     st->joints = world->joint_count;
     st->vehicles = world->vehicle_count;
+    st->cloths = world->cloth_count;
+    st->awake_cloths = 0;
+    for (int i = 0; i < world->cloth_capacity; i++)
+        if (world->cloths[i].in_use && world->cloths[i].awake) st->awake_cloths++;
     st->pairs = world->pair_count;
     st->manifolds = world->manifolds.count;
     st->contacts = 0;

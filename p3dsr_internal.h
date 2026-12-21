@@ -59,6 +59,17 @@ P3_INLINE p3_vec3 p3__shape_position(const p3_body *b)
 int p3__world_raycast(p3_world *world, p3_vec3 origin, p3_vec3 direction, float max_distance, const p3_body *ignore,
                       uint32_t mask, uint32_t layer, p3_raycast_hit *hit);
 
+/* closest point of a triangle to p */
+p3_vec3 p3__closest_on_triangle(p3_vec3 p, p3_vec3 a, p3_vec3 b, p3_vec3 c);
+
+/* awake, or kinematic with a velocity */
+P3_INLINE int p3__moving(const p3_body *b)
+{
+    if (b->type == P3_DYNAMIC) return b->awake;
+    if (b->type == P3_KINEMATIC) return p3_len2(b->linear_velocity) > 0.0f || p3_len2(b->angular_velocity) > 0.0f;
+    return 0;
+}
+
 /* ---- the solver's building blocks, shared by contacts and joints ------------------------------------------ */
 
 /* 1 / the inverse mass two bodies have against an impulse along dir at ra, rb (0 when neither can move) */
@@ -107,5 +118,21 @@ void p3__vehicle_prepare(p3_vehicle *v, float h, const p3_world_def *d);
 void p3__vehicle_solve(p3_vehicle *v, int use_bias);
 void p3__vehicle_finish(p3_vehicle *v);
 void p3__vehicle_forget(p3_vehicle *v, const p3_body *body); /* the body is going away: no wheel stands on it */
+
+/* cloth (p3dsr_cloth.c) */
+typedef struct {
+    p3_vec3 p;
+    p3_quat q;
+} p3__pose;
+
+int p3__cloth_init(p3_cloth *c, const p3_cloth_def *def); /* 0 when it cannot be made */
+void p3__cloth_free(p3_cloth *c);
+/* A substep of the world, after the bodies have moved. from, to: every body's pose before and after it, as the cloth is
+   to see them; step_begin, step_end: the part of the world's step it is, 0..1. */
+void p3__cloth_step(p3_cloth *c, const p3_world_def *def, p3_body *bodies, int body_capacity, const p3__pose *from,
+                    const p3__pose *to, float h, float step_begin, float step_end);
+void p3__cloth_finish(p3_cloth *c); /* after the world's last substep */
+int p3__cloth_attached(const p3_cloth *c, const p3_body *body);
+void p3__cloth_forget(p3_cloth *c, const p3_body *body); /* the body is going away: nothing is attached to it */
 
 #endif

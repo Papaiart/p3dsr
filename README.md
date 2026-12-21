@@ -11,14 +11,14 @@ joints and a car in the scene a physics step takes 0.77 ms on average on one cor
 `p3dsr_demo --readme` ([demo/main.c](demo/main.c)).*
 
 P3DSR simulates spheres, capsules, boxes and cylinders that fall, roll, slide, stack and bounce, against each other and
-against triangle meshes, joins them with ball, hinge, slider, fixed and distance joints, and drives cars on ray
-cast wheels. It needs only the C standard library, keeps no global state, and the same scene stepped
+against triangle meshes, joins them with ball, hinge, slider, fixed and distance joints, drives cars on ray
+cast wheels, and hangs, drapes and blows about cloth: flags, capes, clothes and rags. It needs only the C standard library, keeps no global state, and the same scene stepped
 the same way gives the same result bit for bit, on every platform: its sine, cosine and arctangent are its own,
 not the C library's (build without contracted multiply-adds, as its CMakeLists.txt does). It draws nothing: read each body's position and orientation and
 draw it with whatever renderer you use.
 
 The [programmer's manual](docs/manual/p3dsr_manual.pdf) (PDF, 49 pages) explains every feature, with examples that
-are compiled and run, and figures of scenes P3DSR simulated and R3DSR drew.
+are compiled and run, and figures of scenes P3DSR simulated and R3DSR drew. It does not cover [cloth](#cloth) yet.
 
 ## Features
 
@@ -37,6 +37,8 @@ are compiled and run, and figures of scenes P3DSR simulated and R3DSR drew.
   friction, between two bodies or a body and the world
 - Vehicles: ray cast wheels with a spring and damper, tyres that grip inside a friction circle and give sideways
   with their slip angle, wheels that spin with their own inertia, drive torque, brakes and steering
+- Cloth: any triangle mesh that stretches a little and folds easily, held by bodies, points or an animated mesh, in
+  the wind, on every shape and (if asked) on itself; it pushes dynamic bodies back and falls asleep at rest
 - Static, kinematic and dynamic bodies; forces, impulses, ray casts (all layers or a mask's), and rotation locked
   about chosen axes (characters)
 - A mesh takes positions with any stride and 16- or 32-bit indices, so a renderer's vertex array goes in as it is
@@ -47,7 +49,7 @@ are compiled and run, and figures of scenes P3DSR simulated and R3DSR drew.
 
 ## Getting started
 
-The sources can be dropped into any project: add the five `.c` files and include `p3dsr.h`. Any C99 compiler
+The sources can be dropped into any project: add the six `.c` files and include `p3dsr.h`. Any C99 compiler
 will do (on Linux and macOS link with `-lm`). CMake is there for convenience:
 
 ```bash
@@ -72,12 +74,13 @@ target_link_libraries(my_game PRIVATE p3dsr::p3dsr)
 
 | Files | What they are |
 |---|---|
-| `p3dsr.h` | The API: shapes, bodies, joints, vehicles, the world, contacts, ray casts |
+| `p3dsr.h` | The API: shapes, bodies, joints, vehicles, cloth, the world, contacts, ray casts |
 | `p3dsr_math.h` | Vectors, quaternions and 3x3 matrices, all `static inline` |
 | `p3dsr_world.c` | Bodies, the step (broad phase, solver, integration, sleeping) and ray casts |
 | `p3dsr_collide.c` | The narrow phase: contact manifolds for every pair of shapes |
 | `p3dsr_joint.c` | The joints: their velocity constraints and the position pass |
 | `p3dsr_vehicle.c` | The vehicles: the wheels' rays, suspension, tyres, drive and brakes |
+| `p3dsr_cloth.c` | Cloth: threads, folds, wind, contacts with bodies and with itself |
 | `p3dsr_mesh.c` | Triangle meshes and their bounding volume hierarchy (`p3dsr_internal.h` is private to the engine) |
 | `demo/main.c` | The Windows demo in the pictures, drawn with R3DSR |
 | `tests/test_p3dsr.c` | The tests, run by `ctest` |
@@ -279,6 +282,78 @@ not point exactly the same way from fighting each other. Both tyre rows together
 friction × the suspension force, so a wheel driven too hard spins, one braked too hard locks and skids, and a car
 cornering too fast slides.
 
+## Cloth
+
+![A red flag flying from a pole, a figure walking in a red cape, and a red sheet hanging over a ball](docs/images/cloth.png)
+
+*A flag in gusts of wind, a cape on a wearer who walks in a circle, and a sheet that fell on a ball. Rendered by
+`p3dsr_demo --cloth`.*
+
+A cloth is a triangle mesh whose edges hold their length and whose folds give way. A cape:
+
+```c
+enum { COLUMNS = 14, ROWS = 22, VERTICES = (COLUMNS + 1) * (ROWS + 1), TRIANGLES = COLUMNS * ROWS * 2 };
+p3_vec3 positions[VERTICES];
+uint32_t indices[TRIANGLES * 3];
+p3_cloth_grid(COLUMNS, ROWS, 0.7f, 1.1f, positions, indices);  /* flat, facing up; row 0 at -z */
+
+p3_cloth_def cd = p3_cloth_def_default();
+cd.positions = &positions[0].x;                    /* or a renderer's vertices, with a stride */
+cd.vertex_count = VERTICES;
+cd.indices = indices;
+cd.triangle_count = TRIANGLES;
+cd.position = p3_v3(0.0f, 1.0f, -0.25f);           /* behind the wearer, hanging down */
+cd.orientation = p3_q_axis_angle(p3_v3(1, 0, 0), 1.5708f);
+cd.density = 0.35f;
+p3_cloth *cape = p3_world_create_cloth(world, &cd);
+for (int i = 4; i <= 10; i++) p3_cloth_attach(cape, i, wearer);  /* the middle of row 0, at the shoulders */
+
+/* each frame */
+p3_cloth_set_wind(cape, p3_v3(3.0f, 0.0f, 1.0f));
+p3_world_step(world, 1.0f / 60.0f);
+p3_cloth_write(cape, &vertices[0].position.x, sizeof(r3_vertex), &vertices[0].normal.x, sizeof(r3_vertex));
+```
+
+| What holds it | With | For |
+|---|---|---|
+| A body | `p3_cloth_attach(cloth, vertex, body)`: where the vertex now is on the body | Capes, flags, a load on a cloth |
+| The world | `p3_cloth_attach(cloth, vertex, NULL)` | Curtains, washing on a line |
+| A point you move | `p3_cloth_set_target(cloth, vertex, point, max_distance)` | A hand that pulls it |
+| An animated mesh | `p3_cloth_set_targets(cloth, positions, stride, max_distances)` | Clothes |
+
+**Clothes** follow a skinned character. Before each step give the cloth the skinned positions of all its vertices, each
+with the distance it may leave its own by: 0 at the collar and the belt, a centimetre or two where the cloth lies close,
+more towards the hem. Put kinematic capsules on the limbs and move them with `p3_body_set_transform`, so the cloth
+stays outside them. A wearer that jumps to another place takes the cloth along with `p3_cloth_teleport`; otherwise it is
+dragged there. `p3_cloth_release` lets a vertex go: a cape torn off, a rag dropped.
+
+| `p3_cloth_def` | Default | |
+|---|---|---|
+| `density` | 0.2 | kg/m²: silk 0.08, cotton 0.2, denim 0.4, leather 1 |
+| `stretch_stiffness` | 5000 | N/m: the pull per metre of width that would double its length |
+| `bend_stiffness` | 2e-5 | N m: silk 1e-6, cotton 2e-5, leather 1e-3 |
+| `damping`, `viscosity` | 0.1, 0.05 | How soon it slows down as a whole, and stops swaying in itself |
+| `drag`, `wind` | 1.2, 0 | How much it feels the air, and how fast the air moves (m/s) |
+| `thickness`, `friction` | 0.01, 0.5 | How far it stays off what it lies on, and how it grips there |
+| `self_distance` | 0 (off) | Keeps its vertices this far apart, about an edge's length, so folds do not go through each other |
+| `substeps` | 4 | Per substep of the world: more stretch less, and carry more |
+| `push_bodies` | 1 | 0: dynamic bodies move the cloth and do not feel it |
+
+`gravity_scale`, `can_sleep`, `layer` and `mask` work as on a body. The settings can be changed on the `p3_cloth`
+later, then call `p3_cloth_wake`. Vertices at exactly the same place are one particle, so a renderer's mesh does not
+come apart along its texture's seams.
+
+**How cloth is solved.** Extended position based dynamics (XPBD) in small steps: the cloth takes `substeps` steps in each
+of the world's, and in each one goes over its constraints once, along the edges and back. An edge is a spring as stiff as
+the cloth it stands for, a pair of triangles resists folding by the angle between them, and the stiffness is the
+material's, not a matter of how many passes are made. The air pushes each triangle by its area and its speed through
+the air. Vertices are kept outside spheres, capsules, boxes, cylinders and meshes with Coulomb friction, and the
+impulses go back to dynamic bodies. A cloth sleeps by itself when it has come to rest, and wakes when a body
+moves near it, its holder moves or the wind changes.
+
+**What it costs.** An awake cloth of 961 vertices takes about 2.2 ms per 1/60 s step on one core of a desktop CPU, 3 ms with
+`self_distance`; the time grows with the vertices and with `substeps`. A sleeping cloth costs next to nothing.
+
 ## Meshes
 
 ```c
@@ -337,7 +412,7 @@ from its own corrections. Bounces happen above `restitution_threshold` (1 m/s) o
 | `substeps` | 2 | Steps of `dt / substeps` per `p3_world_step` |
 | `velocity_iterations`, `relax_iterations` | 8, 3 | Solver passes per substep |
 | `joint_iterations` | 4 | Position passes per substep that take the joints' errors out |
-| `max_bodies`, `max_joints`, `max_vehicles` | 1024, 1024, 16 | Made with the world; their addresses stay the same |
+| `max_bodies`, `max_joints`, `max_vehicles`, `max_cloths` | 1024, 1024, 16, 64 | Made with the world; their addresses stay the same |
 | `contact_margin` | 0.02 | Speculative distance, metres |
 | `baumgarte`, `linear_slop`, `max_correction_velocity` | 0.2, 0.005, 3 | Push-out: fraction per step, allowed overlap, top speed |
 | `sleep_linear`, `sleep_angular`, `time_to_sleep` | 0.05, 0.08, 0.5 | Slower than this for this long and an island sleeps |
@@ -367,11 +442,11 @@ a tower of planks, capsules and a kinematic paddle sweeping through the middle, 
 chain beside the pyramid (drag it back and let go), a bridge of planks on hinges and a windmill whose two welded
 blades a hinge motor turns. A car with a cabin welded on stands in front of the ramp: it has four-wheel drive,
 brakes that reverse once it has stopped, Ackermann steering that turns less at speed, and a handbrake on the rear
-wheels.
+wheels. Beside the pyramid a flag flies in the wind, someone walks in a cape, and a sheet lies over a ball.
 
 It opens with a tour of about a minute: a camera flies through the scene, and things happen in it. First the
 car jumps off the ramp. Then come a rain of bodies, the wrecking ball through the pyramid, a heavy ball through the
-tower, bodies on the bridge and on the windmill. It ends rising over the scene as it falls asleep. It has captions
+tower, bodies on the bridge and on the windmill, and the cloths. It ends rising over the scene as it falls asleep. It has captions
 and black bars, and is made to be recorded as a video. Any key or mouse button takes the scene over from where the
 tour has got to; T plays it again.
 
@@ -384,20 +459,21 @@ tour has got to; T plays it again.
 | Right mouse + W A S D, Q E | Fly (hold Shift to go faster) |
 | Space | Shoot a heavy ball |
 | 1 / 2 / 3 | Drop a sphere / box / capsule |
-| 4 / 5 | A rain of 40 bodies / a pyramid |
+| 4 / 5 / 6 | A rain of 40 bodies / a pyramid / a cloth |
 | R / P | Reset / pause |
 | C / J / Z / H | Contact points / joint anchors / sleeping bodies darker / shadows |
 | F1, Esc | Panel, quit |
 
 `p3dsr_demo --capture` steps the scene without a window and writes the physics timings to `capture.txt`;
-`p3dsr_demo --readme` renders the pictures above. `p3dsr_demo --frames [--fps N]` plays the tour without a window and
-saves it frame by frame, N a second (60 unless given), at 1280 x 720 to `framesrame_<n>.bmp` next to the exe.
+`p3dsr_demo --readme` renders the pictures above, and `p3dsr_demo --cloth` the one of the cloths.
+`p3dsr_demo --frames [--fps N]` plays the tour without a window and saves it frame by frame, N a second (60 unless given), at 1280 x 720 to `frames\frame_<n>.bmp` next to the exe.
 A video made from them is smooth however fast the computer is, for example with
 `ffmpeg -framerate 60 -i frames/frame_%05d.bmp -pix_fmt yuv420p tour.mp4`. `--small` makes them 480 x 270.
 
 ## Tests
 
-`ctest` runs one program of 54 tests. Where physics has a formula, the engine is held to it: a sphere rolls
+`ctest` runs one program of 72 tests; `p3dsr_tests cloth` runs those with "cloth" in their names, and
+`p3dsr_tests 0/4` to `3/4` a quarter of them each, to run side by side. Where physics has a formula, the engine is held to it: a sphere rolls
 down a mesh ramp at 5/7 g sin θ, a box slides at g (sin θ - μ cos θ) and stays put when μ > tan θ, a ball bounces
 back to e² of its height, equal masses swap velocities in an elastic collision with the momentum kept, rolling
 resistance stops a ball where it should. The others check resting heights on boxes and across the seams of a
@@ -440,6 +516,13 @@ asleep on a shelf falls through when the shelf becomes a sensor. A tall box tipp
 again with its centre of mass moved near its bottom; moving the centre leaves the wheels and a joint's anchor where
 they were.
 
+Cloth is held to formulas where there are some: a sheet falls no faster than its weight and the air allow, a hanging
+one stretches under its own weight as its stiffness says, a clamped strip bends down by w L⁴ / 8 D, and one on a slope
+slides at g (sin θ - μ cos θ) or stays put. The others drape a sheet over each shape and a terrain until it sleeps, and
+check a ball in a hammock, a weight hung on a cloth, a cape on a moving wearer, a flag in the wind, the targets of a
+skinned mesh, a sheet folded on itself, a folded rest shape, what wakes a cloth, welded seams, a cloth far from the
+world's origin, and that two runs give the same bits.
+
 ## Limits
 
 No mesh against mesh (meshes are static or kinematic), one shape per body (no compounds; moving the centre
@@ -448,6 +531,11 @@ axes tried find it, joints only between
 pairs of bodies (no motors on a ball joint, no cone or twist limits), and nothing continuous for fast rotation
 beyond the speculative margin. A vehicle's wheels are rays: they touch the ground under their centres only, so
 they go through walls and miss a kerb until it is under them; keep the chassis' shape around them.
+
+Only a cloth's vertices collide, with bodies and with itself: a sharp corner, or anything thinner than its triangles,
+can poke through between them, so make the triangles smaller than what they lie on. Cloths do not collide with each
+other, do not tear, and rays go through them. A heavy load stretches a light cloth: give it more `density` or `substeps`. A
+stiff cloth of small triangles needs more `substeps` too, or it bends more than its stiffness says.
 
 ## License
 

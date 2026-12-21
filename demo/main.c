@@ -6,6 +6,7 @@
  *   - spheres, boxes and capsules; a box pyramid, a tower, a ramp, steps and walls
  *   - a kinematic paddle sweeping through the middle
  *   - joints: a wrecking ball on a chain, a bridge of planks on hinges, a windmill turned by a hinge motor
+ *   - cloth: a flag in the wind, a cape on someone walking, a sheet that falls on a ball
  *   - a car on four ray cast wheels, with a cabin welded on, in front of the ramp
  *   - stencil shadows from the sun, sleeping bodies shown darker, contact points and joints on request
  *
@@ -14,7 +15,7 @@
  *
  * Controls: left mouse drag a body, right mouse + WASD/QE fly, wheel moves a held body nearer or further,
  * arrows drive the car, B handbrake, F follow the car, Space shoot a ball, 1/2/3 drop a sphere/box/capsule,
- * 4 rain, 5 pyramid, R reset, P pause, C contacts, J joints, Z sleeping tint, H shadows, F1 panel, Esc quit.
+ * 4 rain, 5 pyramid, 6 a cloth, R reset, P pause, C contacts, J joints, Z sleeping tint, H shadows, F1 panel, Esc quit.
  */
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -324,6 +325,23 @@ static struct {
     float time_scale;
 } settings = { 1, 0, 1, 0, 1, 1, 1, 0, 0, 1.0f };
 
+/* a cloth and the mesh it is drawn with: its triangles twice, facing both ways, so it can be seen from both sides */
+typedef struct {
+    p3_cloth *cloth;
+    r3_vertex *vertices;
+    uint16_t *indices;
+    int32_t *adjacency;
+    int color;
+} drawn_cloth;
+
+#define MAX_CLOTHS 12
+static drawn_cloth cloths[MAX_CLOTHS];
+static p3_cloth *flag;
+static int without_cloth; /* for the README's older pictures, which show the scene as it was */
+static p3_body *walker, *walker_head;
+static float walk_angle, wind_time;
+#define WALK_CENTRE p3_v3(-9.0f, 0.0f, -5.5f)
+
 static p3_body *spawn(p3_body_type type, p3_shape shape, p3_vec3 p, p3_quat q, int color)
 {
     p3_body_def bd = p3_body_def_default();
@@ -475,6 +493,167 @@ static void windmill(p3_vec3 hub)
     p3_world_create_joint(world, &jd);
 }
 
+/* ---- cloth ---- */
+
+static void remove_cloth(drawn_cloth *d)
+{
+    if (!d->cloth) return;
+    p3_world_destroy_cloth(world, d->cloth);
+    free(d->vertices);
+    free(d->indices);
+    free(d->adjacency);
+    memset(d, 0, sizeof *d);
+}
+
+/* a rectangle of columns x rows, lying flat when q is the identity; cd: anything but its shape and place */
+static p3_cloth *spawn_cloth(p3_cloth_def cd, int columns, int rows, float w, float h, p3_vec3 p, p3_quat q, int color)
+{
+    drawn_cloth *d = NULL;
+    for (int i = 0; i < MAX_CLOTHS && !d; i++)
+        if (!cloths[i].cloth) d = &cloths[i];
+    if (!d) { /* the oldest that was dropped makes room; the first three belong to the scene */
+        remove_cloth(&cloths[3]);
+        memmove(&cloths[3], &cloths[4], sizeof cloths[0] * (MAX_CLOTHS - 4));
+        d = &cloths[MAX_CLOTHS - 1];
+        memset(d, 0, sizeof *d);
+    }
+    int n = (columns + 1) * (rows + 1), triangles = columns * rows * 2;
+    p3_vec3 *positions = (p3_vec3 *)malloc(sizeof *positions * (size_t)n);
+    uint32_t *indices = (uint32_t *)malloc(sizeof *indices * 3 * (size_t)triangles);
+    d->vertices = (r3_vertex *)calloc((size_t)n * 2, sizeof *d->vertices);
+    d->indices = (uint16_t *)malloc(sizeof *d->indices * 6 * (size_t)triangles);
+    d->adjacency = (int32_t *)malloc(sizeof *d->adjacency * 6 * (size_t)triangles);
+    if (positions && indices && d->vertices && d->indices && d->adjacency) {
+        p3_cloth_grid(columns, rows, w, h, positions, indices);
+        cd.positions = &positions[0].x;
+        cd.vertex_count = n;
+        cd.indices = indices;
+        cd.triangle_count = triangles;
+        cd.position = p;
+        cd.orientation = q;
+        d->cloth = p3_world_create_cloth(world, &cd);
+        d->color = color;
+        for (int i = 0; i < n * 2; i++) { /* checks of 20 cm */
+            d->vertices[i].u = positions[i % n].x / 0.4f;
+            d->vertices[i].v = positions[i % n].z / 0.4f;
+        }
+        for (int t = 0; t < triangles; t++)
+            for (int k = 0; k < 3; k++) {
+                d->indices[t * 3 + k] = (uint16_t)indices[t * 3 + k];
+                d->indices[(triangles + t) * 3 + k] = (uint16_t)(n + (int)indices[t * 3 + 2 - k]);
+            }
+        for (int i = 0; i < n; i++) { /* the shape it is made in, for the adjacency */
+            d->vertices[i].position = d->vertices[n + i].position = r3_vec3_make(positions[i].x, positions[i].y, positions[i].z);
+        }
+        r3_mesh m;
+        memset(&m, 0, sizeof m);
+        m.vertices = d->vertices;
+        m.indices = d->indices;
+        m.vertex_count = n; /* each side by itself: the numbers of the other one's triangles follow */
+        m.triangle_count = triangles;
+        r3_mesh_build_adjacency(&m, d->adjacency);
+        for (int t = 0; t < triangles; t++)
+            for (int k = 0; k < 3; k++) { /* edge k of the reversed triangle is edge 1 - k (mod 3) of the first */
+                int a = d->adjacency[t * 3 + (4 - k) % 3];
+                d->adjacency[(triangles + t) * 3 + k] = a < 0 ? -1 : a + triangles;
+            }
+    }
+    free(positions);
+    free(indices);
+    if (!d->cloth) {
+        free(d->vertices);
+        free(d->indices);
+        free(d->adjacency);
+        memset(d, 0, sizeof *d);
+        return NULL;
+    }
+    return d->cloth;
+}
+
+static r3_mesh cloth_mesh(drawn_cloth *d)
+{
+    int n = d->cloth->vertex_count;
+    p3_cloth_write(d->cloth, &d->vertices[0].position.x, (int)sizeof(r3_vertex), &d->vertices[0].normal.x, (int)sizeof(r3_vertex));
+    for (int i = 0; i < n; i++) {
+        r3_vec3 m = d->vertices[i].normal;
+        d->vertices[n + i].position = d->vertices[i].position;
+        d->vertices[n + i].normal = r3_vec3_make(-m.x, -m.y, -m.z);
+    }
+    r3_mesh m;
+    memset(&m, 0, sizeof m);
+    m.vertices = d->vertices;
+    m.indices = d->indices;
+    m.adjacency = d->adjacency;
+    m.vertex_count = n * 2;
+    m.triangle_count = d->cloth->triangle_count * 2;
+    m.texture = &checker[d->color][settings.sleep_tint && !d->cloth->awake ? 1 : 0];
+    return m;
+}
+
+static void drop_cloth(p3_vec3 at)
+{
+    p3_cloth_def cd = p3_cloth_def_default();
+    cd.self_distance = 0.05f;
+    spawn_cloth(cd, 28, 28, 1.8f, 1.8f, at, p3_q_axis_angle(p3_v3(0, 1, 0), 0.4f), spawn_counter++ % 6);
+}
+
+/* where the walker is on the circle, and which way they look */
+static void walker_pose(p3_vec3 *p, p3_quat *q)
+{
+    *p = p3_add(WALK_CENTRE, p3_v3(1.3f * sinf(walk_angle), 0.0f, 1.3f * cosf(walk_angle)));
+    p->y = terrain_height(p->x, p->z) + 0.75f;
+    *q = p3_q_axis_angle(p3_v3(0, 1, 0), walk_angle + 0.5f * PI);
+}
+
+/* a flag on a pole, someone in a cape who walks in a circle, and a ball for a sheet to fall on */
+static void cloth_scene(void)
+{
+    p3_vec3 pole = p3_v3(-9.0f, terrain_height(-9.0f, -9.0f), -9.0f);
+    spawn(P3_STATIC, p3_capsule(0.05f, 2.0f), p3_add(pole, p3_v3(0.0f, 2.0f, 0.0f)), p3_q_identity(), GREY);
+    p3_cloth_def cd = p3_cloth_def_default();
+    cd.density = 0.12f;
+    /* upright, row 0 along the pole */
+    flag = spawn_cloth(cd, 14, 22, 1.0f, 1.6f, p3_add(pole, p3_v3(0.0f, 3.4f, 0.86f)), p3_q_axis_angle(p3_v3(0, 0, 1), 0.5f * PI), 0);
+    for (int i = 0; flag && i <= 14; i++) p3_cloth_attach(flag, i, NULL);
+
+    p3_vec3 p;
+    p3_quat q;
+    walk_angle = wind_time = 0.0f;
+    walker_pose(&p, &q);
+    walker = spawn(P3_KINEMATIC, p3_capsule(0.2f, 0.5f), p, q, 3);
+    walker_head = spawn(P3_KINEMATIC, p3_sphere(0.15f), p3_add(p, p3_v3(0.0f, 0.83f, 0.0f)), q, 1);
+    cd = p3_cloth_def_default();
+    cd.density = 0.35f;
+    cd.self_distance = 0.04f;
+    /* down the back, held along the shoulders */
+    p3_quat down = p3_q_axis_angle(p3_v3(1, 0, 0), 0.5f * PI);
+    p3_cloth *cape = spawn_cloth(cd, 14, 22, 0.7f, 1.1f, p3_add(p, p3_rotate(q, p3_v3(0.0f, 0.03f, -0.22f))), p3_q_mul(q, down), 0);
+    for (int i = 4; cape && walker && i <= 10; i++) p3_cloth_attach(cape, i, walker);
+
+    p3_vec3 ball = p3_v3(-6.3f, 0.6f, -10.0f);
+    spawn(P3_STATIC, p3_sphere(0.6f), ball, p3_q_identity(), 5);
+    drop_cloth(p3_add(ball, p3_v3(0.05f, 1.2f, 0.0f)));
+}
+
+static void step_world(float h)
+{
+    if (h > 0.0f && walker && walker_head) {
+        /* moved by hand, as an animation would */
+        p3_vec3 p;
+        p3_quat q;
+        walk_angle += 0.9f * h;
+        walker_pose(&p, &q);
+        p3_body_set_transform(walker, p, q);
+        p3_body_set_transform(walker_head, p3_add(p, p3_v3(0.0f, 0.83f, 0.0f)), q);
+    }
+    wind_time += h;
+    if (flag) { /* gusts */
+        float gust = 6.0f + 2.5f * sinf(wind_time * 0.9f) + 1.5f * sinf(wind_time * 2.3f + 1.0f);
+        p3_cloth_set_wind(flag, p3_v3(gust * (0.5f + 0.25f * sinf(wind_time * 0.6f)), 0.0f, gust));
+    }
+    p3_world_step(world, h);
+}
+
 /* a 1 t car: a chassis on four ray cast wheels, a light cabin welded on top. The wheels stick out of the chassis a
    little, for the look: they do not collide, only the chassis and the cabin do. */
 #define CAR_BASE 2.6f   /* between the axles */
@@ -567,6 +746,9 @@ static void reset_world(void)
     held = NULL;
     car = NULL;
     car_steering = 0.0f;
+    flag = NULL;
+    walker = walker_head = NULL;
+    for (int i = 0; i < MAX_CLOTHS; i++) remove_cloth(&cloths[i]);
     p3_world_clear(world);
     noise_state = 7;
     spawn_counter = 0;
@@ -613,6 +795,8 @@ static void reset_world(void)
 
     /* the car, facing the ramp */
     car = spawn_car(p3_v3(2.5f, 0.9f, 5.0f), -0.5f * PI);
+
+    if (!without_cloth) cloth_scene();
 }
 
 /* ------------------------------------------------------------------------------------------------------------ */
@@ -754,7 +938,19 @@ static void render(void)
         triangles_drawn += m.triangle_count;
     }
 
+    for (int i = 0; i < MAX_CLOTHS; i++) {
+        if (!cloths[i].cloth) continue;
+        r3_mesh m = cloth_mesh(&cloths[i]);
+        r3_draw_mesh(&ctx, &m, &identity);
+        triangles_drawn += m.triangle_count;
+    }
+
     if (settings.shadows) {
+        for (int i = 0; i < MAX_CLOTHS; i++) {
+            if (!cloths[i].cloth) continue;
+            r3_mesh m = cloth_mesh(&cloths[i]);
+            r3_draw_shadow_volume(&ctx, &m, &identity, sun, 15.0f);
+        }
         for (int i = 0; i < capacity; i++) {
             p3_body *b = p3_world_body(world, i);
             if (!b || b->shape.type == P3_SHAPE_MESH) continue;
@@ -814,7 +1010,7 @@ static void render(void)
 
 /* Everything is timed in screen seconds from the reset and stepped in fixed steps of 1/60 s, so the tour is the
    same every time it plays. In slow motion a step moves the physics on by less than 1/60 s. */
-#define TOUR_LENGTH 63.5f
+#define TOUR_LENGTH 70.0f
 
 typedef struct { float begin, end; const char *title, *subtitle; } tour_caption;
 
@@ -826,13 +1022,14 @@ static const tour_caption tour_captions[] = {
     { 32.0f, 37.4f, "Contacts", "Stacks, friction, speculative contacts" },
     { 39.0f, 44.6f, "Hinges", "A bridge of twelve planks" },
     { 46.4f, 51.0f, "Motors", "A hinge motor turns two welded blades" },
-    { 53.0f, 57.4f, "Sleeping", "Islands at rest cost nothing" },
-    { 58.6f, 62.6f, "P3DSR", "github.com/Papaiart/p3dsr" },
+    { 52.6f, 57.2f, "Cloth", "A flag, a cape and a sheet" },
+    { 59.5f, 63.9f, "Sleeping", "Islands at rest cost nothing" },
+    { 65.1f, 69.1f, "P3DSR", "github.com/Papaiart/p3dsr" },
 };
 #define TOUR_CAPTIONS (int)(sizeof tour_captions / sizeof tour_captions[0])
 
 /* where each shot starts; the camera cuts there */
-static const float tour_cuts[] = { 0.0f, 7.0f, 9.1f, 11.4f, 15.0f, 22.5f, 31.0f, 38.0f, 45.5f, 51.5f };
+static const float tour_cuts[] = { 0.0f, 7.0f, 9.1f, 11.4f, 15.0f, 22.5f, 31.0f, 38.0f, 45.5f, 51.5f, 58.0f };
 #define TOUR_SHOTS (int)(sizeof tour_cuts / sizeof tour_cuts[0])
 
 /* the car's inputs from these times on */
@@ -904,11 +1101,14 @@ static void tour_step(void)
     if (tour_at(45.9f))
         for (int i = 0; i < 5; i++) drop(i % 2 ? 0 : 1, p3_v3(4.9f + 0.55f * (float)i, 6.0f + 0.9f * (float)i, -7.2f));
 
+    if (tour_at(51.5f)) remove_cloth(&cloths[2]); /* cloths do not collide with each other: a new sheet for the ball */
+    if (tour_at(52.8f)) drop_cloth(p3_v3(-6.35f, 3.2f, -10.05f));
+
     int k = 0;
     while (k + 1 < TOUR_INPUTS && t >= tour_inputs[k + 1].at) k++;
     float h = FIXED_DT * tour_time_scale(t);
     drive_car(tour_inputs[k].throttle, tour_inputs[k].turn, tour_inputs[k].handbrake, h);
-    p3_world_step(world, h);
+    step_world(h);
     tour.step++;
 }
 
@@ -985,6 +1185,10 @@ static void tour_camera(float t, float dt)
     case 8: /* round the windmill, behind it */
         eye = orbit(p3_v3(6.0f, 2.2f, -7.2f), 6.5f, 0.6f, 2.5f + 1.0f * u / 6.0f);
         look = p3_v3(6.0f, 2.2f, -7.2f);
+        break;
+    case 9: /* past the cape to the flag, and the sheet that falls on the ball */
+        eye = p3_lerp(p3_v3(-4.6f, 2.4f, -2.4f), p3_v3(-4.2f, 2.7f, -4.6f), between(u, 0, 6.5f));
+        look = p3_lerp(p3_v3(-8.6f, 1.9f, -7.0f), p3_v3(-8.1f, 1.9f, -8.4f), between(u, 0.5f, 5.0f));
         break;
     default: /* rising over the scene as it falls asleep */
         eye = p3_lerp(p3_v3(4.0f, 3.0f, 19.0f), p3_v3(0.0f, 21.0f, 25.0f), between(u, 0, 12));
@@ -1116,6 +1320,8 @@ static p3_vec3 ground_ahead(float distance)
 
 static void drop_in_front(int kind) { drop(kind, p3_add(ground_ahead(5.0f), p3_v3(0.0f, 4.0f, 0.0f))); }
 
+static void cloth_in_front(void) { drop_cloth(p3_add(ground_ahead(5.0f), p3_v3(0.0f, 3.0f, 0.0f))); }
+
 static void pyramid_in_front(void) { pyramid(p3_add(ground_ahead(8.0f), p3_v3(0.0f, 0.05f, 0.0f)), 5); }
 
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
@@ -1149,6 +1355,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM l
         case '3': drop_in_front(2); break;
         case '4': rain(); break;
         case '5': pyramid_in_front(); break;
+        case '6': cloth_in_front(); break;
         case 'R': reset_world(); break;
         case 'T': tour_start(); break;
         case 'P': settings.paused = !settings.paused; break;
@@ -1292,6 +1499,7 @@ static void draw_ui(double render_ms, double fps)
         ui3_label(&ui, "%d bodies, %d awake", st.bodies, st.awake_bodies);
         ui3_label(&ui, "%d pairs, %d contacts", st.pairs, st.contacts);
         ui3_label(&ui, "%d joints, %d vehicle", st.joints, st.vehicles);
+        ui3_label(&ui, "%d cloths, %d awake", st.cloths, st.awake_cloths);
         if (car) ui3_label(&ui, "car %.0f km/h", fabsf(p3_vehicle_speed(car)) * 3.6f);
         ui3_label(&ui, "%dx%d, %d tris", width, height, triangles_drawn);
         ui3_checkbox(&ui, "Paused (P)", &settings.paused);
@@ -1315,6 +1523,7 @@ static void draw_ui(double render_ms, double fps)
         if (ui3_button(&ui, "Capsule (3)")) drop_in_front(2);
         if (ui3_button(&ui, "Rain of 40 (4)")) rain();
         if (ui3_button(&ui, "Pyramid (5)")) pyramid_in_front();
+        if (ui3_button(&ui, "Cloth (6)")) cloth_in_front();
         if (ui3_button(&ui, "Shoot ball (Space)")) shoot();
         if (ui3_button(&ui, "Reset (R)")) reset_world();
         if (ui3_button(&ui, "Tour (T)")) tour_start();
@@ -1322,7 +1531,7 @@ static void draw_ui(double render_ms, double fps)
         panel_bottom[1] = ui.cursor_y + 4 * s;
         ui3_panel_end(&ui);
     }
-    const char *help = "arrows drive  B handbrake  F follow  LMB drag  RMB+WASD fly  Space shoot  1-5 spawn  R reset  F1 panel";
+    const char *help = "arrows drive  B handbrake  F follow  LMB drag  RMB+WASD fly  Space shoot  1-6 spawn  R reset  F1 panel";
     if (ui3_text_width(&ui, help) + 12 * s <= width) ui3_text(&ui, 6 * s, height - line - 4 * s, dim, "%s", help);
     ui3_end(&ui);
 }
@@ -1357,6 +1566,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
         char *slash = strrchr(folder, '\\');
         if (slash) *slash = '\0';
         set_resolution(0);
+        without_cloth = 1;
+        reset_world();
         p3_vec3 hero_eye = p3_v3(-11.0f, 4.8f, 7.5f);
         for (int step = 0; step <= 720; step++) {
             if (step == 20) rain();
@@ -1392,7 +1603,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
                 snprintf(path, sizeof path, "%s\\readme_sleep.bmp", folder);
                 save_bmp_565(path, color_buffer, width, height);
             }
-            p3_world_step(world, FIXED_DT);
+            step_world(FIXED_DT);
         }
         /* the joints, their anchors marked: the wrecking ball swung into the pyramid (readme_wrecking.bmp), and
            bodies dropped on the bridge (readme_bridge.bmp) */
@@ -1413,14 +1624,14 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
                 snprintf(path, sizeof path, "%s\\readme_bridge.bmp", folder);
                 save_bmp_565(path, color_buffer, width, height);
             }
-            p3_world_step(world, FIXED_DT);
+            step_world(FIXED_DT);
         }
         settings.joints = 0;
         /* the car up the ramp at full throttle, caught in the air (readme_car.bmp) */
         reset_world();
         for (int step = 0, airborne = 0; step <= 300 && car; step++) {
             drive_car(1.0f, 0.0f, 0, FIXED_DT);
-            p3_world_step(world, FIXED_DT);
+            step_world(FIXED_DT);
             int flying = car->chassis->position.x < -8.0f;
             for (int i = 0; i < car->wheel_count; i++) flying &= !car->wheels[i].contact;
             airborne = flying ? airborne + 1 : 0;
@@ -1432,6 +1643,33 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
                 save_bmp_565(path, color_buffer, width, height);
                 break;
             }
+        }
+        return 0;
+    }
+
+    /* p3dsr_demo --cloth: no window. The flag, the cape and the sheet (readme_cloth.bmp), as in --readme, and how long
+       the physics took (cloth.txt). */
+    if (strstr(command_line, "--cloth")) {
+        char folder[MAX_PATH], path[MAX_PATH + 64];
+        GetModuleFileNameA(NULL, folder, MAX_PATH);
+        char *slash = strrchr(folder, '\\');
+        if (slash) *slash = '\0';
+        set_resolution(0);
+        settings.sleep_tint = 0;
+        double total_ms = 0.0;
+        for (int step = 0; step < 290; step++) {
+            step_world(FIXED_DT);
+            total_ms += p3_world_get_stats(world).step_ms;
+        }
+        camera_look_at(p3_v3(-4.4f, 2.5f, -5.6f), p3_v3(-8.3f, 1.55f, -8.0f));
+        render();
+        snprintf(path, sizeof path, "%s\\readme_cloth.bmp", folder);
+        save_bmp_565(path, color_buffer, width, height);
+        snprintf(path, sizeof path, "%s\\cloth.txt", folder);
+        FILE *log = fopen(path, "w");
+        if (log) {
+            fprintf(log, "physics: %.3f ms per step on average\n", total_ms / 290.0);
+            fclose(log);
         }
         return 0;
     }
@@ -1489,7 +1727,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
                                  st.awake_bodies, st.pairs, st.contacts);
                 if (shot < 2) shot++;
             }
-            p3_world_step(world, FIXED_DT);
+            step_world(FIXED_DT);
             double ms = p3_world_get_stats(world).step_ms;
             total_ms += ms;
             if (ms > worst_ms) worst_ms = ms;
@@ -1572,7 +1810,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR command_line, i
             while (accumulator >= FIXED_DT && steps < 4) {
                 drag(FIXED_DT);
                 drive_car_by_keys(FIXED_DT);
-                p3_world_step(world, FIXED_DT);
+                step_world(FIXED_DT);
                 accumulator -= FIXED_DT;
                 steps++;
             }
