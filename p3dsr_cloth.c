@@ -19,7 +19,10 @@
 #define AIR_DENSITY 1.2f
 #define MAX_SPEED 500.0f
 #define TOUCH_MARGIN 0.005f      /* a body this close to the cloth counts as touching it, for waking and sleeping */
-#define MESH_BEHIND 0.05f        /* a particle this far behind a triangle still comes back out of its front */
+#define MESH_BEHIND 0.05f        /* a particle this far inside a mesh still comes back out of its front */
+#define MESH_SKIN 5e-4f          /* a cloth stays at least this far from a mesh, so that it is clear on which side it is */
+#define MESH_CROSSED 1e-5f       /* less than this in front of a triangle is through it */
+#define MESH_PASSES 4
 #define SELF_CALM 0.5f
 #define SPRING_LOSS 0.6f         /* the part of its push a cloth keeps as a body bounces back from it */
 #define STILL_FRACTION 0.2f      /* a still cloth stays within this part of what sleep_linear covers in time_to_sleep */
@@ -58,6 +61,7 @@ typedef struct { int i, j; } self_pair;
 struct p3__cloth_data {
     p3_vec3 origin;
     p3_vec3 *x, *prev, *v, *rest, *dv;
+    p3_vec3 *start;              /* where the particles were when this substep began: contacts move prev */
     p3_vec3 *still;              /* where the particles were when still_time began, relative to the origin */
     p3_vec3 *pressed;            /* the normal of a particle's last contact in this substep, 0 for none */
     float *mass, *w;             /* w: 0 for a held particle */
@@ -190,7 +194,7 @@ void p3__cloth_free(p3_cloth *c)
     free(c->normals);
     free(c->vertex_particle);
     if (d) {
-        free(d->x); free(d->prev); free(d->v); free(d->rest); free(d->dv); free(d->pressed); free(d->still);
+        free(d->x); free(d->prev); free(d->v); free(d->rest); free(d->dv); free(d->pressed); free(d->still); free(d->start);
         free(d->mass); free(d->w); free(d->pins);
         free(d->triangles); free(d->triangle_mass); free(d->edges); free(d->pull); free(d->bends);
         free(d->colliders); free(d->near); free(d->pairs);
@@ -332,13 +336,14 @@ int p3__cloth_init(p3_cloth *c, const p3_cloth_def *def)
     d->dv = (p3_vec3 *)malloc(sizeof(p3_vec3) * count);
     d->pressed = (p3_vec3 *)malloc(sizeof(p3_vec3) * count);
     d->still = (p3_vec3 *)calloc(count, sizeof(p3_vec3));
+    d->start = (p3_vec3 *)malloc(sizeof(p3_vec3) * count);
     d->mass = (float *)calloc(count, sizeof(float));
     d->w = (float *)malloc(sizeof(float) * count);
     d->pins = (pin *)calloc(count, sizeof(pin));
     d->triangles = (int *)malloc(sizeof(int) * 3 * triangles);
     d->triangle_mass = (float *)malloc(sizeof(float) * triangles);
     if (!c->positions || !c->normals || !c->vertex_particle || !d->x || !d->prev || !d->v || !d->rest || !d->dv ||
-        !d->pressed || !d->still || !d->mass || !d->w || !d->pins || !d->triangles || !d->triangle_mass)
+        !d->pressed || !d->still || !d->start || !d->mass || !d->w || !d->pins || !d->triangles || !d->triangle_mass)
         goto fail;
 
     c->density = def->density;
@@ -784,54 +789,147 @@ static void resolve_contact(p3_cloth *c, collider *k, int i, p3_vec3 n, float de
     d->pressed[i] = n;
 }
 
+/* a mesh as one particle meets it, in the mesh's own space */
+typedef struct {
+    const p3_mesh *mesh;
+    const int *near;             /* the triangles it can reach */
+    int count;
+    p3_vec3 from;                /* where the particle was when the substep began */
+} mesh_view;
+
+static p3_vec3 in_mesh(const collider *k, p3_vec3 x)
+{
+    return p3_sub(p3_m3_tmul(&k->r1, p3_sub(x, k->p1)), k->body->shape.center);
+}
+
+static p3_vec3 closest_on(const p3_mesh *m, int t, p3_vec3 p)
+{
+    const int *v = &m->triangles[t * 3];
+    return p3__closest_on_triangle(p, m->vertices[v[0]], m->vertices[v[1]], m->vertices[v[2]]);
+}
+
+static float height_over(const p3_mesh *m, int t, p3_vec3 p)
+{
+    return p3_dot(p3_sub(p, m->vertices[m->triangles[t * 3]]), m->normals[t]);
+}
+
+/* The first triangle the way to p goes through from its front to its back, -1 for none. */
+static int first_crossed(const mesh_view *s, p3_vec3 p)
+{
+    int first = -1;
+    float soonest = 2.0f;
+    for (int e = 0; e < s->count; e++) {
+        int t = s->near[e];
+        float to = height_over(s->mesh, t, p), from;
+        if (to >= MESH_CROSSED || (from = height_over(s->mesh, t, s->from)) <= p3_maxf(to, 0.0f)) continue;
+        float when = p3_minf(from / (from - to), 1.0f);
+        if (when >= soonest) continue;
+        /* a little past its edge too, or it could slip through between two triangles */
+        p3_vec3 at = p3_lerp(s->from, p, when);
+        if (p3_len2(p3_sub(at, closest_on(s->mesh, t, at))) > 2e-4f * 2e-4f) continue;
+        soonest = when;
+        first = t;
+    }
+    return first;
+}
+
+/*
+ * The triangle to push a particle that was inside the mesh already back out of, -1 for none: the nearest one it is right
+ * behind, unless it is as near to the front of another. Then it is not inside but on the other side of something thin,
+ * a sheet with triangles both ways or a plate, and belongs there.
+ */
+static int inside_of(const mesh_view *s, p3_vec3 p)
+{
+    int inside = -1;
+    float nearest = MESH_BEHIND * 2.0f, outside = 1e30f;
+    for (int e = 0; e < s->count; e++) {
+        int t = s->near[e];
+        float height = height_over(s->mesh, t, p);
+        if (height < 0.0f && (-height >= nearest || height_over(s->mesh, t, s->from) < -MESH_BEHIND)) continue;
+        float dist = p3_len(p3_sub(p, closest_on(s->mesh, t, p)));
+        if (height >= 0.0f) {
+            outside = p3_minf(outside, dist);
+        } else if (dist <= -height * 1.001f + 1e-5f) {
+            nearest = -height;
+            inside = t;
+        }
+    }
+    return outside <= nearest * 1.001f + 1e-5f ? -1 : inside;
+}
+
+/*
+ * A particle stays on the side of a mesh it was on when the substep began: first back through what it went through, then
+ * away from the fronts of the triangles it is near, and again if that pushed it through something else. Where it
+ * finds no room it stays where it was on the mesh, as one that got through a thin mesh would not come back.
+ */
 static void collide_mesh(p3_cloth *c, collider *k, int i, float inv_h)
 {
     struct p3__cloth_data *d = c->data;
-    const p3_mesh *m = k->body->shape.mesh;
     p3_vec3 center = k->body->shape.center;
-    int end = d->near[k->near_base + i + 1];
-    for (int e = d->near[k->near_base + i]; e < end; e++) {
-        int t = d->near[e];
-        const int *v = &m->triangles[t * 3];
-        p3_vec3 p = p3_sub(p3_m3_tmul(&k->r1, p3_sub(d->x[i], k->p1)), center), normal = m->normals[t];
-        p3_vec3 q = p3__closest_on_triangle(p, m->vertices[v[0]], m->vertices[v[1]], m->vertices[v[2]]);
-        p3_vec3 out = p3_sub(p, q);
-        float height = p3_dot(p3_sub(p, m->vertices[v[0]]), normal), dist = p3_len(out);
-        if (height >= 0.0f) {
-            if (dist >= c->thickness + TOUCH_MARGIN) continue;
-            k->touched = 1;
-            if (dist >= c->thickness) continue;
-            if (dist > 1e-6f) normal = p3_scale(out, 1.0f / dist);
-        } else {
-            /* behind it: back out of the front, if it was not far behind before and is right behind the triangle */
-            if (dist > -height * 1.001f + 1e-5f) continue;
-            p3_vec3 from = p3_sub(p3_m3_tmul(&k->r0, p3_sub(d->prev[i], k->p0)), center);
-            if (p3_dot(p3_sub(from, m->vertices[v[0]]), normal) < -MESH_BEHIND) continue;
-            k->touched = 1;
-            dist = height;
+    float thickness = p3_maxf(c->thickness, MESH_SKIN);
+    int first = d->near[k->near_base + i], pushed = 0, t;
+    mesh_view s;
+    s.mesh = k->body->shape.mesh;
+    s.near = &d->near[first];
+    s.count = d->near[k->near_base + i + 1] - first;
+    if (!s.count) return;
+    s.from = p3_sub(p3_m3_tmul(&k->r0, p3_sub(d->start[i], k->p0)), center);
+    p3_vec3 p = in_mesh(k, d->x[i]);
+    for (int pass = 0; pass < MESH_PASSES; pass++) {
+        t = first_crossed(&s, p);
+        if (t < 0) {
+            if (pushed) return;
+            pushed = 1;
+            t = inside_of(&s, p);
         }
-        resolve_contact(c, k, i, p3_m3_mul(&k->r1, normal), c->thickness - dist, p3_add(q, center), inv_h);
+        if (t >= 0) {
+            k->touched = 1;
+            resolve_contact(c, k, i, p3_m3_mul(&k->r1, s.mesh->normals[t]), thickness - height_over(s.mesh, t, p),
+                            p3_add(closest_on(s.mesh, t, p), center), inv_h);
+            p = in_mesh(k, d->x[i]);
+        }
+        if (!pushed) continue;
+        int moved = t >= 0;
+        for (int e = 0; e < s.count; e++) {
+            t = s.near[e];
+            float height = height_over(s.mesh, t, p);
+            if (height < 0.0f || height >= thickness + TOUCH_MARGIN) continue;
+            p3_vec3 q = closest_on(s.mesh, t, p), out = p3_sub(p, q), normal = s.mesh->normals[t];
+            float dist = p3_len(out);
+            if (dist >= thickness + TOUCH_MARGIN) continue;
+            k->touched = 1;
+            if (dist >= thickness) continue;
+            if (dist > 1e-6f) normal = p3_scale(out, 1.0f / dist);
+            resolve_contact(c, k, i, p3_m3_mul(&k->r1, normal), thickness - dist, p3_add(q, center), inv_h);
+            p = in_mesh(k, d->x[i]);
+            moved = 1;
+        }
+        if (!moved) return;
     }
+    if (first_crossed(&s, p) < 0) return;
+    d->prev[i] = d->start[i];
+    d->x[i] = p3_add(k->p1, p3_m3_mul(&k->r1, p3_add(s.from, center)));
 }
 
 static void solve_contacts(p3_cloth *c, float inv_h)
 {
     struct p3__cloth_data *d = c->data;
     memset(d->pressed, 0, sizeof *d->pressed * (size_t)c->particle_count);
-    /* the dynamic bodies first, so that what does not give way has the last word */
-    for (int pass = 0; pass < 2 * d->collider_count; pass++) {
+    /* the dynamic bodies first, so that what does not give way has the last word, and the meshes after the other shapes:
+       a particle pushed into a box finds its way out again, one pushed through a thin mesh does not */
+    for (int pass = 0; pass < 3 * d->collider_count; pass++) {
         collider *k = &d->colliders[pass % d->collider_count];
-        if (!k->collides || (k->body->type == P3_DYNAMIC) != (pass < d->collider_count)) continue;
         const p3_shape *s = &k->body->shape;
+        int turn = k->body->type == P3_DYNAMIC ? 0 : s->type == P3_SHAPE_MESH ? 2 : 1;
+        if (!k->collides || turn != pass / d->collider_count) continue;
         for (int i = 0; i < c->particle_count; i++) {
             p3_vec3 x = d->x[i];
-            if (d->w[i] == 0.0f || x.x < k->min.x || x.x > k->max.x || x.y < k->min.y || x.y > k->max.y ||
-                x.z < k->min.z || x.z > k->max.z)
-                continue;
-            if (s->type == P3_SHAPE_MESH) {
-                collide_mesh(c, k, i, inv_h);
+            if (d->w[i] == 0.0f) continue;
+            if (s->type == P3_SHAPE_MESH) { /* all of its way: a mesh can be thinner than a substep's move */
+                if (bounds_overlap(p3_min(x, d->start[i]), p3_max(x, d->start[i]), k->min, k->max)) collide_mesh(c, k, i, inv_h);
                 continue;
             }
+            if (!bounds_overlap(x, x, k->min, k->max)) continue;
             p3_vec3 p = p3_sub(p3_m3_tmul(&k->r1, p3_sub(x, k->p1)), s->center), n;
             p3_vec3 from = p3_sub(p3_m3_tmul(&k->r0, p3_sub(d->prev[i], k->p0)), s->center);
             float dist = solid_distance(s, p, from, &n);
@@ -1038,7 +1136,7 @@ static void accelerate(p3_cloth *c, p3_vec3 gravity, float h)
     }
     float slow = 1.0f / (1.0f + h * p3_maxf(c->damping, 0.0f));
     for (int i = 0; i < c->particle_count; i++) {
-        d->prev[i] = d->x[i];
+        d->prev[i] = d->start[i] = d->x[i];
         if (d->w[i] == 0.0f) continue;
         d->v[i] = p3_scale(p3_add(d->v[i], d->dv[i]), slow);
         d->x[i] = p3_madd(d->x[i], d->v[i], h);

@@ -370,7 +370,9 @@ p3_mesh_destroy(mesh);                              /* after the bodies that use
 
 The triangles are copied and sorted into a bounding volume hierarchy (median splits, up to 4 triangles a leaf).
 Front faces are counter-clockwise, and a triangle only pushes towards its front: a body that ends up behind it is
-let through instead of being shot out of the far side. Points shared by neighbouring triangles (the same contact
+let through instead of being shot out of the far side. Cloth stays on the side of a mesh it is on, so a thin plate
+or a sheet with triangles both ways holds it from either side; a single layer of triangles still lets it through from
+behind. Points shared by neighbouring triangles (the same contact
 found on both sides of an edge) are kept once.
 
 ## How contacts are found
@@ -472,7 +474,7 @@ A video made from them is smooth however fast the computer is, for example with
 
 ## Tests
 
-`ctest` runs one program of 72 tests; `p3dsr_tests cloth` runs those with "cloth" in their names, and
+`ctest` runs one program of 73 tests; `p3dsr_tests cloth` runs those with "cloth" in their names, and
 `p3dsr_tests 0/4` to `3/4` a quarter of them each, to run side by side. Where physics has a formula, the engine is held to it: a sphere rolls
 down a mesh ramp at 5/7 g sin θ, a box slides at g (sin θ - μ cos θ) and stays put when μ > tan θ, a ball bounces
 back to e² of its height, equal masses swap velocities in an elastic collision with the momentum kept, rolling
@@ -518,8 +520,8 @@ they were.
 
 Cloth is held to formulas where there are some: a sheet falls no faster than its weight and the air allow, a hanging
 one stretches under its own weight as its stiffness says, a clamped strip bends down by w L⁴ / 8 D, and one on a slope
-slides at g (sin θ - μ cos θ) or stays put. The others drape a sheet over each shape and a terrain until it sleeps, and
-check a ball in a hammock, a weight hung on a cloth, a cape on a moving wearer, a flag in the wind, the targets of a
+slides at g (sin θ - μ cos θ) or stays put. The others drape a sheet over each shape and a terrain until it sleeps, drop
+one on plates and double-sided sheets of a mesh, 0 to 10 cm thick, from above at up to 40 m/s and from below, and check a ball in a hammock, a weight hung on a cloth, a cape on a moving wearer, a flag in the wind, the targets of a
 skinned mesh, a sheet folded on itself, a folded rest shape, what wakes a cloth, welded seams, a cloth far from the
 world's origin, and that two runs give the same bits.
 

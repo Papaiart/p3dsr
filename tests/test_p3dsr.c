@@ -1986,6 +1986,92 @@ static void test_cloth_on_box(void) { cloth_drapes(p3_box(p3_v3(0.4f, 0.4f, 0.4f
 static void test_cloth_on_cylinder(void) { cloth_drapes(p3_cylinder(0.4f, 0.4f)); }
 static void test_cloth_on_terrain(void) { cloth_drapes(p3_mesh_shape(NULL)); }
 
+/* a square plate of a mesh, half wide each way from the middle, its top at y = 0; 0 thick: one sheet with triangles both ways */
+static p3_mesh *plate_mesh(float half, float thickness)
+{
+    static const uint32_t idx[] = { 2, 6, 7, 2, 7, 3, 0, 1, 5, 0, 5, 4, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6 };
+    float pos[8][3];
+    for (int i = 0; i < 8; i++) {
+        pos[i][0] = i & 1 ? half : -half;
+        pos[i][1] = i & 2 ? 0.0f : -thickness;
+        pos[i][2] = i & 4 ? half : -half;
+    }
+    return p3_mesh_create(pos[0], 0, 8, idx, 4, thickness > 0.0f ? 12 : 4);
+}
+
+/* A cloth stays on its side of a mesh however thin that is, and one with triangles both ways. */
+static void test_cloth_on_thin_mesh(void)
+{
+    static const float thick[] = { 0.0f, 0.001f, 0.02f, 0.04f, 0.1f };
+    enum { LAID, FAST, FROM_BELOW, UNDER_BALL, HEAVED, PRESSED, CASES };
+    static const char *const names[] = { "laid on it", "at 40 m/s", "from below", "under a ball", "heaved about", "pressed on it" };
+    static p3_vec3 end[2][13 * 13];
+    for (int k = 0; k < 5; k++) {
+        p3_mesh *mesh = plate_mesh(3.0f, thick[k]);
+        for (int kind = 0; kind < CASES; kind++) {
+            float side = kind == FROM_BELOW ? -1.0f : 1.0f;
+            for (int again = 0; again < 2; again++) {
+                p3_world *w = new_world();
+                p3_world_set_gravity(w, p3_v3(0.0f, -9.81f * side, 0.0f));
+                p3_body *b = add(w, kind == HEAVED ? P3_KINEMATIC : P3_STATIC, p3_mesh_shape(mesh), p3_v3_zero(), p3_q_identity()), *press = NULL;
+                p3_cloth_def cd = sheet(12, 12, 1.0f, 1.0f, p3_v3(0.0f, side > 0.0f ? 0.3f : -0.3f - thick[k], 0.0f));
+                if (kind == FAST) {
+                    cd.drag = cd.damping = 0.0f;
+                    cd.position.y = 1600.0f / (2.0f * 9.81f);
+                }
+                p3_cloth *c = p3_world_create_cloth(w, &cd);
+                if (kind == UNDER_BALL) add(w, P3_DYNAMIC, p3_sphere(0.25f), p3_v3(0.05f, 1.5f, 0.0f), p3_q_identity());
+                if (kind == PRESSED) press = add(w, P3_KINEMATIC, p3_sphere(0.3f), p3_v3(0.0f, 1.0f, 0.0f), p3_q_identity());
+                for (int i = 0; i < (kind == FAST ? 330 : 150); i++) {
+                    float t = (float)i * DT;
+                    if (kind == HEAVED) p3_body_set_transform(b, p3_v3(0.0f, 0.3f * sinf(6.0f * t), 0.0f), p3_q_identity());
+                    if (press) p3_body_set_transform(press, p3_v3(0.0f, p3_maxf(1.0f - t, 0.27f), 0.0f), p3_q_identity());
+                    p3_world_step(w, DT);
+                }
+                int through = 0;
+                for (int i = 0; i < c->particle_count; i++) {
+                    float over = c->positions[i].y - b->position.y;
+                    through += side > 0.0f ? !(over > 0.0f) : !(over < -thick[k]);
+                }
+                CHECK(!through && cloth_finite(c), "%.3f thick, %s: %d of %d vertices went through", thick[k], names[kind], through, c->particle_count);
+                memcpy(end[again], c->positions, sizeof end[again]);
+                p3_world_destroy(w);
+            }
+            CHECK(!memcmp(end[0], end[1], sizeof end[0]), "%.3f thick, %s: two runs differ", thick[k], names[kind]);
+        }
+        p3_mesh_destroy(mesh);
+
+        /* a small one is a table: the cloth hangs down around it, nowhere caught in it, and sleeps */
+        mesh = plate_mesh(0.4f, thick[k]);
+        p3_world *w = new_world();
+        add(w, P3_STATIC, p3_mesh_shape(mesh), p3_v3(0.0f, 1.0f, 0.0f), p3_q_identity());
+        p3_cloth_def cd = sheet(24, 24, 1.2f, 1.2f, p3_v3(0.0f, 1.2f, 0.0f));
+        p3_cloth *c = p3_world_create_cloth(w, &cd);
+        run(w, 8.0f);
+        int inside = 0;
+        for (int i = 0; i < c->particle_count; i++) {
+            p3_vec3 p = c->positions[i];
+            inside += fabsf(p.x) < 0.399f && fabsf(p.z) < 0.399f && p.y < 1.0f;
+        }
+        CHECK(cloth_finite(c) && worst_stretch(c, &cd) < 1.15f, "%.3f thick: over its edge stretched to %.3f", thick[k], worst_stretch(c, &cd));
+        CHECK(!inside && p3_cloth_position(c, 0).y < 0.9f, "%.3f thick: %d in or under the table, a corner at %.3f", thick[k], inside, p3_cloth_position(c, 0).y);
+        CHECK(!c->awake, "%.3f thick: still awake on the table after 8 s", thick[k]);
+        p3_world_destroy(w);
+        p3_mesh_destroy(mesh);
+    }
+
+    /* made a little inside a solid mesh it comes out where it is nearest */
+    p3_mesh *mesh = plate_mesh(3.0f, 0.1f);
+    p3_world *w = new_world();
+    add(w, P3_STATIC, p3_mesh_shape(mesh), p3_v3_zero(), p3_q_identity());
+    p3_cloth_def cd = sheet(12, 12, 1.0f, 1.0f, p3_v3(0.0f, -0.02f, 0.0f));
+    p3_cloth *c = p3_world_create_cloth(w, &cd);
+    run(w, 1.0f);
+    CHECK(fabsf(p3_cloth_position(c, 84).y - cd.thickness) < 1e-3f, "from inside it came to %.4f", p3_cloth_position(c, 84).y);
+    p3_world_destroy(w);
+    p3_mesh_destroy(mesh);
+}
+
 static void test_cloth_hammock(void)
 {
     p3_world *w = new_world();
@@ -2412,6 +2498,7 @@ int main(int argc, char **argv)
         { "cloth: drapes over a box and sleeps", test_cloth_on_box },
         { "cloth: drapes over a cylinder and sleeps", test_cloth_on_cylinder },
         { "cloth: drapes over a terrain and sleeps", test_cloth_on_terrain },
+        { "cloth: on thin and double-sided meshes", test_cloth_on_thin_mesh },
         { "cloth: a ball in a hammock", test_cloth_hammock },
         { "cloth: momentum, a weight hung on it", test_cloth_momentum },
         { "cloth: cape on a moving character", test_cloth_cape },
